@@ -25,6 +25,14 @@ object Prefs {
     fun playerName(c: Context): String? = sp(c).getString("player_name", null)?.takeIf { it.isNotBlank() }
     fun setPlayerName(c: Context, v: String) = sp(c).edit().putString("player_name", v).apply()
 
+    /** Shift synced lyrics: positive shows lines earlier, negative later. */
+    fun lyricsOffsetMs(c: Context): Int = sp(c).getInt("lyrics_offset_ms", 0)
+    fun setLyricsOffsetMs(c: Context, v: Int) = sp(c).edit().putInt("lyrics_offset_ms", v).apply()
+
+    /** Experimental: read lyrics from the audio file's own tags when LMS returns none. */
+    fun fileTagLyrics(c: Context): Boolean = sp(c).getBoolean("file_tag_lyrics", false)
+    fun setFileTagLyrics(c: Context, v: Boolean) = sp(c).edit().putBoolean("file_tag_lyrics", v).apply()
+
     /** Player id LMS knows us by. Shared by the player service and the UI. */
     fun mac(c: Context): String =
         sp(c).getString("mac", null)

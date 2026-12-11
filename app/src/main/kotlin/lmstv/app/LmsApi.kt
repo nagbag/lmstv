@@ -267,6 +267,10 @@ class LmsApi(host: String, port: Int, val playerId: String, private val lyricsBa
     /** Name LMS shows for this player. */
     suspend fun setName(name: String) { rpc(playerId, "name", name) }
 
+    /** LMS "Player audio delay" (ms) used when this player is synced; positive = this player sounds late. */
+    suspend fun playDelay(): Int = rpc(playerId, "playerpref", "playDelay", "?").optString("_p2").toIntOrNull() ?: 0
+    suspend fun setPlayDelay(ms: Int) { rpc(playerId, "playerpref", "playDelay", ms) }
+
     /** Throws if the server can't be reached; used to test a manually entered address. */
     suspend fun ping() { rpc("-", "version", "?") }
     suspend fun previous() { rpc(playerId, "button", "jump_rew") }
@@ -365,7 +369,7 @@ class LmsApi(host: String, port: Int, val playerId: String, private val lyricsBa
      * Best lyrics for a track. Rank: enhanced LRC > LRC > plain; on equal type, tagged beats file.
      *   tagged enhanced 5 > .elrc 4 > tagged LRC 3 > .lrc 2 > tagged plain 1 > .txt 0
      */
-    suspend fun lyrics(trackId: Int): Lyrics? {
+    suspend fun lyrics(trackId: Int, readFileTags: Boolean = false): Lyrics? {
         if (trackId <= 0) return null
         val r = rpc("-", "songinfo", 0, 100, "track_id:$trackId", "tags:wu")
         val info = HashMap<String, String>()
@@ -376,6 +380,12 @@ class LmsApi(host: String, port: Int, val playerId: String, private val lyricsBa
         val cands = mutableListOf<Cand>()
         val tagged = info["lyrics"]?.let { parseLyrics(it, fromTag = true) }
         if (tagged != null) cands += Cand(tagged.tagRank) { tagged }
+
+        // Experimental: LMS returned nothing from the tag, so read the file's tags ourselves.
+        if (tagged == null && readFileTags) {
+            val own = TagLyrics.read(base, trackId)?.let { parseLyrics(it, fromTag = true) }
+            if (own != null) cands += Cand(own.tagRank) { own }
+        }
 
         val rel = if (lyricsBase != null) fileBase(info["url"]) else null
         if (rel != null) {

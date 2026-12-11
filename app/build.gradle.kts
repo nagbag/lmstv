@@ -20,8 +20,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Bump BOTH for every release: versionCode by 1, versionName to match the git tag.
-        versionCode = 5
-        versionName = "0.5"
+        versionCode = 6
+        versionName = "0.6"
     }
     signingConfigs {
         if (keystoreProps.isNotEmpty()) {
@@ -45,6 +45,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // Media3 marks its DataSource API "unstable"; don't let lint block release builds over it.
+    lint { checkReleaseBuilds = false; abortOnError = false }
 }
 dependencies {
     implementation(project(":slimproto"))

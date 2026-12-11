@@ -76,7 +76,6 @@ fun NowPlayingScreen(
     val ctx = LocalContext.current
     val step = remember { Prefs.seekStep(ctx) }
     var seekTarget by remember { mutableStateOf<Double?>(null) }
-    var showSync by remember { mutableStateOf(false) }
     val cur = now.current
 
     // Left/Right on the bar only moves a pending target; one seek is sent after the last press.
@@ -107,10 +106,8 @@ fun NowPlayingScreen(
             ActionButton("Lyrics", Modifier.width(96.dp), accent = view == NpView.Lyrics) {
                 onView(if (view == NpView.Lyrics) NpView.Normal else NpView.Lyrics)
             }
-            ActionButton("Sync", Modifier.width(80.dp)) { showSync = true }
         }
     }
-    if (showSync) SyncDialog(api) { showSync = false }
 
     if (fullscreen) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -314,12 +311,15 @@ fun rememberPlayheadMs(now: NowPlaying): Long {
 
 @Composable
 private fun LyricsPanel(api: LmsApi, now: NowPlaying, cur: QueueItem?) {
+    val ctx = LocalContext.current
+    val shift = remember { Prefs.lyricsOffsetMs(ctx) }
+    val fileTags = remember { Prefs.fileTagLyrics(ctx) }
     var loading by remember(cur?.id) { mutableStateOf(true) }
     var lyrics by remember(cur?.id) { mutableStateOf<Lyrics?>(null) }
 
     LaunchedEffect(cur?.id) {
         loading = true
-        lyrics = if (cur == null) null else runCatching { api.lyrics(cur.id) }.getOrNull()
+        lyrics = if (cur == null) null else runCatching { api.lyrics(cur.id, fileTags) }.getOrNull()
         loading = false
     }
 
@@ -334,7 +334,7 @@ private fun LyricsPanel(api: LmsApi, now: NowPlaying, cur: QueueItem?) {
                 color = C.sub, fontSize = 11.sp,
             )
             Spacer(Modifier.height(6.dp))
-            if (l.synced) SyncedLyrics(l, rememberPlayheadMs(now)) else PlainLyrics(l.plain)
+            if (l.synced) SyncedLyrics(l, rememberPlayheadMs(now) + shift) else PlainLyrics(l.plain)
         }
     }
 }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -161,6 +162,49 @@ fun SettingsScreen(
         Text("Theme colours from the current album art", color = C.sub, fontSize = 14.sp)
         ActionButton(if (dynamic) "On" else "Off", Modifier.width(120.dp), accent = dynamic) { onDynamic(!dynamic) }
 
+        // ---- lyrics ---------------------------------------------------------
+        SectionHeader("Lyrics")
+        var shift by remember { mutableStateOf(Prefs.lyricsOffsetMs(ctx)) }
+        Text("Synced lyrics timing (+ shows lines earlier, - later)", color = C.sub, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ActionButton("-", Modifier.width(56.dp)) { shift -= 100; Prefs.setLyricsOffsetMs(ctx, shift) }
+            Text(signedMs(shift), color = C.text, fontSize = 18.sp, modifier = Modifier.width(100.dp))
+            ActionButton("+", Modifier.width(56.dp)) { shift += 100; Prefs.setLyricsOffsetMs(ctx, shift) }
+            ActionButton("Reset", Modifier.width(100.dp)) { shift = 0; Prefs.setLyricsOffsetMs(ctx, 0) }
+        }
+        var fileTags by remember { mutableStateOf(Prefs.fileTagLyrics(ctx)) }
+        Text("Experimental: read lyrics from the file's own tags when LMS has none (FLAC, MP3)", color = C.sub, fontSize = 14.sp)
+        ActionButton(if (fileTags) "On" else "Off", Modifier.width(120.dp), accent = fileTags) {
+            fileTags = !fileTags
+            Prefs.setFileTagLyrics(ctx, fileTags)
+        }
+
+        // ---- sync -------------------------------------------------------------
+        SectionHeader("Sync")
+        if (api == null) {
+            Text("Connect to a server first.", color = C.sub, fontSize = 14.sp)
+        } else {
+            var showSync by remember { mutableStateOf(false) }
+            ActionButton("Sync with another player…", Modifier.width(280.dp)) { showSync = true }
+            if (showSync) SyncDialog(api) { showSync = false }
+
+            // LMS's per-player "audio delay": shifts this player against the others in a sync group.
+            var delay by remember(api) { mutableStateOf<Int?>(null) }
+            LaunchedEffect(api) { delay = runCatching { api.playDelay() }.getOrNull() }
+            Text("Playback delay when synced (+ if this TV sounds late, - if early)", color = C.sub, fontSize = 14.sp)
+            fun setDelay(v: Int) {
+                delay = v
+                scope.launch { runCatching { api.setPlayDelay(v) } }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                val d = delay
+                ActionButton("-", Modifier.width(56.dp)) { if (d != null) setDelay(d - 10) }
+                Text(if (d == null) "…" else signedMs(d), color = C.text, fontSize = 18.sp, modifier = Modifier.width(100.dp))
+                ActionButton("+", Modifier.width(56.dp)) { if (d != null) setDelay(d + 10) }
+                ActionButton("Reset", Modifier.width(100.dp)) { setDelay(0) }
+            }
+        }
+
         // ---- update ---------------------------------------------------------
         SectionHeader("App")
         val version = remember { Updater.currentVersion(ctx) }
@@ -253,3 +297,5 @@ private fun InputField(
         )
     }
 }
+
+private fun signedMs(v: Int) = (if (v > 0) "+" else "") + "$v ms"
