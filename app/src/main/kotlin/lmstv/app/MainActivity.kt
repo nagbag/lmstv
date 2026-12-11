@@ -119,6 +119,14 @@ fun LmsTvApp(api: LmsApi?, onServer: (String, Int) -> Unit) {
         // Give the side tabs focus on launch so the remote works straight away.
         LaunchedEffect(Unit) { navFocus.safeRequest() }
 
+        // Re-apply this player's sync delay whenever we (re)connect, so LMS always has it.
+        LaunchedEffect(api) {
+            if (api != null) {
+                runCatching { api.setPlayDelay(Prefs.playDelay(ctx)) }
+                runCatching { api.setSyncTolerance(Prefs.syncTolerance(ctx)) }
+            }
+        }
+
         // Poll player status once a second.
         LaunchedEffect(api) {
             if (api != null) {

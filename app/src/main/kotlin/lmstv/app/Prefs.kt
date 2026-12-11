@@ -33,6 +33,22 @@ object Prefs {
     fun fileTagLyrics(c: Context): Boolean = sp(c).getBoolean("file_tag_lyrics", false)
     fun setFileTagLyrics(c: Context, v: Boolean) = sp(c).edit().putBoolean("file_tag_lyrics", v).apply()
 
+    /** LMS sync "player audio delay" (ms). Kept here too and pushed to LMS on every connect. */
+    fun playDelay(c: Context): Int = sp(c).getInt("play_delay_ms", 0)
+    fun setPlayDelay(c: Context, v: Int) = sp(c).edit().putInt("play_delay_ms", v).apply()
+
+    /** Correct this device's audio clock drift by resampling very slightly. */
+    fun driftCorrection(c: Context): Boolean = sp(c).getBoolean("drift_correction", true)
+    fun setDriftCorrection(c: Context, v: Boolean) = sp(c).edit().putBoolean("drift_correction", v).apply()
+
+    /** Speed the drift correction settled on last time, so it starts there instead of relearning. */
+    fun learnedSpeed(c: Context): Float = sp(c).getFloat("learned_speed", 1f).coerceIn(0.995f, 1.005f)
+    fun setLearnedSpeed(c: Context, v: Float) = sp(c).edit().putFloat("learned_speed", v).apply()
+
+    /** LMS "minSyncAdjust": smallest drift (ms) LMS bothers correcting. LMS default 30, floor 10. */
+    fun syncTolerance(c: Context): Int = sp(c).getInt("sync_tolerance_ms", 10)
+    fun setSyncTolerance(c: Context, v: Int) = sp(c).edit().putInt("sync_tolerance_ms", v).apply()
+
     /** Player id LMS knows us by. Shared by the player service and the UI. */
     fun mac(c: Context): String =
         sp(c).getString("mac", null)

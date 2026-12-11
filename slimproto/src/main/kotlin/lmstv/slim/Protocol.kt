@@ -111,6 +111,9 @@ data class PlaybackSnapshot(
     val elapsedMs: Long = 0,
 )
 
+/** Player clock in ms, as sent to LMS in STAT; LMS's start-at times use the same clock. */
+fun jiffies(): Int = (System.nanoTime() / 1_000_000).toInt()
+
 object Out {
     private fun ascii(s: String) = s.toByteArray(ISO)
 
@@ -137,7 +140,7 @@ object Out {
         b.putInt(s.bufferSize).putInt(s.bufferFullness)
         b.putInt((s.bytesReceived ushr 32).toInt()).putInt(s.bytesReceived.toInt())
         b.putShort(0xFFFF.toShort())                      // signal strength: wired
-        b.putInt((System.nanoTime() / 1_000_000).toInt()) // jiffies
+        b.putInt(jiffies()) // jiffies
         b.putInt(s.outputBufferSize).putInt(s.outputBufferFullness)
         b.putInt((s.elapsedMs / 1000).toInt()).putShort(0) // elapsed seconds, voltage
         b.putInt(s.elapsedMs.toInt())                     // elapsed ms

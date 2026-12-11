@@ -28,4 +28,13 @@ interface AudioBackend {
     fun setGain(left: Float, right: Float)
     fun setEnabled(enabled: Boolean)
     fun snapshot(): PlaybackSnapshot
+
+    // ---- sync (LMS sends these to keep a sync group in step) ----
+
+    /** Resume [delayMs] from now (LMS "start at" for synced starts). */
+    fun resumeAfter(delayMs: Long) = resume()
+    /** Pause for [ms], then carry on by itself. */
+    fun pauseFor(ms: Long) = pause()
+    /** Get [ms] further ahead in the track. */
+    fun skipAhead(ms: Long) {}
 }

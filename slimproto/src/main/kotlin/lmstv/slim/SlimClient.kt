@@ -101,8 +101,32 @@ class SlimClient(
                 log("stream -> ${req.url}")
                 backend.start(req, autostart = s.autostart == '1' || s.autostart == '3')
             }
-            'p' -> { backend.pause(); sendStat(StatEvent.Paused) }
-            'u' -> { backend.resume(); sendStat(StatEvent.Resumed) }
+            // The 32-bit "replay gain" field doubles as a time for p/u/a.
+            'p' -> {
+                val ms = s.replayGain
+                if (ms in 1L..10_000L) {
+                    log("sync: pause for ${ms}ms")
+                    backend.pauseFor(ms)            // sync correction: no STMp, we carry on by ourselves
+                } else {
+                    backend.pause(); sendStat(StatEvent.Paused)
+                }
+            }
+            'u' -> {
+                val at = s.replayGain
+                val delay = if (at == 0L) 0L else (at.toInt() - jiffies()).toLong()
+                if (delay in 1L..10_000L) {
+                    log("sync: start in ${delay}ms")
+                    backend.resumeAfter(delay)
+                } else {
+                    backend.resume()
+                }
+                sendStat(StatEvent.Resumed)
+            }
+            'a' -> {
+                val ms = s.replayGain
+                log("sync: skip ahead ${ms}ms")
+                if (ms in 1L..10_000L) backend.skipAhead(ms)
+            }
             'q', 'f' -> { backend.stop(); sendStat(StatEvent.Flushed) }
             't' -> sendStat(StatEvent.Timer, serverTimestamp = s.replayGain, quiet = true)
             else -> log("unhandled strm command '${s.command}'")

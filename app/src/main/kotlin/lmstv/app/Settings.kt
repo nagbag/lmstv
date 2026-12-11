@@ -189,20 +189,75 @@ fun SettingsScreen(
             if (showSync) SyncDialog(api) { showSync = false }
 
             // LMS's per-player "audio delay": shifts this player against the others in a sync group.
-            var delay by remember(api) { mutableStateOf<Int?>(null) }
-            LaunchedEffect(api) { delay = runCatching { api.playDelay() }.getOrNull() }
+            // Saved in the app (so it can't vanish) and pushed to LMS, which uses it for sync.
+            var delay by remember { mutableStateOf(Prefs.playDelay(ctx)) }
+            var lmsDelay by remember(api) { mutableStateOf<String?>(null) }
+            LaunchedEffect(api) { lmsDelay = runCatching { api.playDelay().toString() }.getOrDefault("?") }
             Text("Playback delay when synced (+ if this TV sounds late, - if early)", color = C.sub, fontSize = 14.sp)
             fun setDelay(v: Int) {
+                // Move playback right away so the change is audible now, instead of waiting for
+                // LMS to decide we've drifted past the tolerance.
+                ExoBackend.current?.shiftNow((v - delay).toLong())
                 delay = v
-                scope.launch { runCatching { api.setPlayDelay(v) } }
+                Prefs.setPlayDelay(ctx, v)
+                scope.launch {
+                    lmsDelay = runCatching { api.setPlayDelay(v); api.playDelay().toString() }
+                        .getOrElse { "failed: ${it.message}" }
+                }
             }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionButton("-10", Modifier.width(64.dp)) { setDelay(delay - 10) }
+                ActionButton("-1", Modifier.width(56.dp)) { setDelay(delay - 1) }
+                Text(signedMs(delay), color = C.text, fontSize = 18.sp, modifier = Modifier.width(90.dp))
+                ActionButton("+1", Modifier.width(56.dp)) { setDelay(delay + 1) }
+                ActionButton("+10", Modifier.width(64.dp)) { setDelay(delay + 10) }
+                ActionButton("Reset", Modifier.width(90.dp)) { setDelay(0) }
+                lmsDelay?.let { Text("LMS has: $it", color = C.sub, fontSize = 12.sp) }
+            }
+
+            // How far off LMS lets the group drift before nudging (LMS won't go below 10 ms).
+            var tol by remember { mutableStateOf(Prefs.syncTolerance(ctx)) }
+            fun setTol(v: Int) {
+                tol = v.coerceIn(10, 100)
+                Prefs.setSyncTolerance(ctx, tol)
+                scope.launch { runCatching { api.setSyncTolerance(tol) } }
+            }
+            Text("Sync tolerance: LMS corrects when players drift further apart than this", color = C.sub, fontSize = 14.sp)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val d = delay
-                ActionButton("-", Modifier.width(56.dp)) { if (d != null) setDelay(d - 10) }
-                Text(if (d == null) "…" else signedMs(d), color = C.text, fontSize = 18.sp, modifier = Modifier.width(100.dp))
-                ActionButton("+", Modifier.width(56.dp)) { if (d != null) setDelay(d + 10) }
-                ActionButton("Reset", Modifier.width(100.dp)) { setDelay(0) }
+                ActionButton("-", Modifier.width(56.dp)) { setTol(tol - 5) }
+                Text("$tol ms", color = C.text, fontSize = 18.sp, modifier = Modifier.width(90.dp))
+                ActionButton("+", Modifier.width(56.dp)) { setTol(tol + 5) }
             }
+
+            // Drift readout, refreshed every second.
+            var auto by remember { mutableStateOf(Prefs.driftCorrection(ctx)) }
+            Text("Correct this TV's clock drift automatically", color = C.sub, fontSize = 14.sp)
+            ActionButton(if (auto) "On" else "Off", Modifier.width(120.dp), accent = auto) {
+                auto = !auto
+                Prefs.setDriftCorrection(ctx, auto)
+            }
+            var tick by remember { mutableStateOf(0) }
+            LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1000); tick++ } }
+            @Suppress("UNUSED_VARIABLE") val t = tick
+            val drift = SyncStats.driftPpm
+            Text(
+                if (drift == null) "Clock vs this TV: measuring (needs ~20 s of steady playback)"
+                else "Clock vs this TV: %+.0f ppm (%+.1f ms per minute)".format(drift, drift * 60 / 1000),
+                color = C.text, fontSize = 14.sp,
+            )
+            val group = SyncStats.groupErrorPpm
+            Text(
+                if (group == null) "Error vs group: measuring (needs 30 s synced)"
+                else "Error vs group (last 30 s): %+.0f ppm".format(group),
+                color = C.text, fontSize = 14.sp,
+            )
+            Text("Correction applied: %+.0f ppm".format(SyncStats.correctionPpm), color = C.text, fontSize = 14.sp)
+            val last = SyncStats.lastCorrection
+            Text(
+                "LMS nudges: ${SyncStats.lmsCorrections}" + if (last == null) "" else
+                    " (last: $last, ${(System.currentTimeMillis() - SyncStats.lastCorrectionAt) / 1000} s ago)",
+                color = C.text, fontSize = 14.sp,
+            )
         }
 
         // ---- update ---------------------------------------------------------
