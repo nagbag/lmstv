@@ -76,6 +76,7 @@ fun NowPlayingScreen(
     val ctx = LocalContext.current
     val step = remember { Prefs.seekStep(ctx) }
     var seekTarget by remember { mutableStateOf<Double?>(null) }
+    var showSync by remember { mutableStateOf(false) }
     val cur = now.current
 
     // Left/Right on the bar only moves a pending target; one seek is sent after the last press.
@@ -106,8 +107,10 @@ fun NowPlayingScreen(
             ActionButton("Lyrics", Modifier.width(96.dp), accent = view == NpView.Lyrics) {
                 onView(if (view == NpView.Lyrics) NpView.Normal else NpView.Lyrics)
             }
+            ActionButton("Sync", Modifier.width(80.dp)) { showSync = true }
         }
     }
+    if (showSync) SyncDialog(api) { showSync = false }
 
     if (fullscreen) {
         BoxWithConstraints(Modifier.fillMaxSize()) {

@@ -37,7 +37,7 @@ class PlayerService : Service() {
         val be = ExoBackend(this).also { backend = it }
         val cl = SlimClient(
             server = server,
-            config = PlayerConfig(parseMac(mac), name = Build.MODEL ?: "LMS TV"),
+            config = PlayerConfig(parseMac(mac), name = Prefs.playerName(this) ?: Build.MODEL ?: "LMS TV"),
             backend = be,
             log = { Log.d("lmstv", it) },
         ).also { client = it }

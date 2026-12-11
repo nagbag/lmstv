@@ -55,7 +55,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyIntent(intent)
-        setContent { LmsTvApp(apiState) }
+        setContent { LmsTvApp(apiState) { host, port -> setServer(host, port) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -72,7 +72,16 @@ class MainActivity : ComponentActivity() {
         val lyricsUrl = i?.getStringExtra("lyrics_url")
         val changed = server != null || port != null
         Prefs.save(this, server, port, lyricsUrl)
+        connect(changed)
+    }
 
+    /** Called from Settings (discovered or typed-in server). */
+    private fun setServer(host: String, port: Int) {
+        Prefs.save(this, host, port)
+        connect(true)
+    }
+
+    private fun connect(changed: Boolean) {
         val saved = Prefs.server(this) ?: return
         val svc = Intent(this, PlayerService::class.java)
         if (changed) stopService(svc)
@@ -90,11 +99,12 @@ enum class Tab(val label: String) {
 }
 
 @Composable
-fun LmsTvApp(api: LmsApi?) {
+fun LmsTvApp(api: LmsApi?, onServer: (String, Int) -> Unit) {
     MaterialTheme(colorScheme = darkColorScheme()) {
         val ctx = LocalContext.current
         val scope = rememberCoroutineScope()
-        var tab by remember { mutableStateOf(Tab.Home) }
+        // No server yet: open on Settings so it can be found or typed in.
+        var tab by remember { mutableStateOf(if (api == null) Tab.Settings else Tab.Home) }
         var now by remember { mutableStateOf(NowPlaying()) }
         val library = remember(api) { LibraryState() }
         val home = remember(api) { HomeState() }
@@ -214,10 +224,11 @@ fun LmsTvApp(api: LmsApi?) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 val d = detail
                 when {
-                    api == null -> CenterText(
-                        "No server set. From a terminal run:\n" +
-                            "adb shell am start -n lmstv.app/.MainActivity --es server <lms-ip> --ei http_port <web-port>"
-                    )
+                    tab == Tab.Settings -> SettingsScreen(api, dynamic, onServer, onDynamic = {
+                        dynamic = it
+                        Prefs.setDynamicTheme(ctx, it)
+                    })
+                    api == null -> CenterText("No LMS server set yet.\nGo to Settings to find your server or type its address.")
                     d != null -> AlbumDetail(api, d, onAlbumAction, onSongAction)
                     tab == Tab.Home -> HomeScreen(api, home, onAlbum = { detail = it }, onAction = onAlbumAction)
                     tab == Tab.Search -> SearchScreen(
@@ -233,10 +244,7 @@ fun LmsTvApp(api: LmsApi?) {
                         view = npView, onView = { npView = it },
                         fullscreen = fullscreen,
                     )
-                    else -> SettingsScreen(dynamic) {
-                        dynamic = it
-                        Prefs.setDynamicTheme(ctx, it)
-                    }
+                    else -> {}
                 }
                 if (fullscreen) {
                     RoundButton(
@@ -337,94 +345,5 @@ private fun MiniPlayer(api: LmsApi, now: NowPlaying, onClick: () -> Unit) {
             Text(cur.album, color = C.sub, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
             Text(cur.artist, color = C.sub, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
-    }
-}
-
-private val SEEK_OPTIONS = listOf(5, 10, 15, 30, 60)
-
-@Composable
-private fun SettingsScreen(dynamic: Boolean, onDynamic: (Boolean) -> Unit) {
-    val ctx = LocalContext.current
-    var step by remember { mutableStateOf(Prefs.seekStep(ctx)) }
-
-    fun change(delta: Int) {
-        val i = SEEK_OPTIONS.indexOf(step).let { if (it < 0) 1 else it }
-        step = SEEK_OPTIONS[(i + delta).coerceIn(0, SEEK_OPTIONS.lastIndex)]
-        Prefs.setSeekStep(ctx, step)
-    }
-
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Text("Settings", color = C.text, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-
-        Text("Seek step (Left/Right on the progress bar)", color = C.sub, fontSize = 14.sp)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ActionButton("-", Modifier.width(56.dp)) { change(-1) }
-            Text("$step s", color = C.text, fontSize = 18.sp)
-            ActionButton("+", Modifier.width(56.dp)) { change(1) }
-        }
-
-        Text("Theme colours from the current album art", color = C.sub, fontSize = 14.sp)
-        ActionButton(if (dynamic) "On" else "Off", Modifier.width(120.dp), accent = dynamic) { onDynamic(!dynamic) }
-
-        Text("Server: ${Prefs.server(ctx)}", color = C.sub, fontSize = 14.sp)
-        Text("Web port: ${Prefs.httpPort(ctx)}", color = C.sub, fontSize = 14.sp)
-        Text("Lyrics file server: ${Prefs.lyricsUrl(ctx) ?: "not set"}", color = C.sub, fontSize = 14.sp)
-        Text("Player id: ${Prefs.mac(ctx)}", color = C.sub, fontSize = 14.sp)
-        Text("Server, port and lyrics file server are set with adb for now.", color = C.sub, fontSize = 12.sp)
-
-        // Self-update from GitHub Releases (nagbag/lmstv).
-        val version = remember { Updater.currentVersion(ctx) }
-        val scope = rememberCoroutineScope()
-        var release by remember { mutableStateOf<Updater.Release?>(null) }
-        var busy by remember { mutableStateOf(false) }
-        Spacer(Modifier.height(8.dp))
-        Text("App version $version", color = C.sub, fontSize = 14.sp)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            val r = release
-            ActionButton(if (r == null) "Check for update" else "Install ${r.version}", Modifier.width(200.dp), accent = r != null) {
-                if (busy) return@ActionButton
-                if (r == null) {
-                    busy = true
-                    Updater.status = "Checking…"
-                    scope.launch {
-                        try {
-                            val latest = Updater.latest()
-                            if (Updater.isNewer(latest.version, version)) {
-                                release = latest
-                                Updater.status = "Version ${latest.version} is available."
-                            } else {
-                                Updater.status = "Up to date (latest is ${latest.version})."
-                            }
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Updater.status = "Check failed: ${e.message}"
-                        } finally {
-                            busy = false
-                        }
-                    }
-                } else if (Updater.canInstall(ctx)) {
-                    busy = true
-                    scope.launch {
-                        try {
-                            val apk = Updater.download(ctx, r.apkUrl) { Updater.status = "Downloading… $it%" }
-                            Updater.status = "Installing… confirm on the next screen."
-                            Updater.install(ctx, apk)
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Updater.status = "Update failed: ${e.message}"
-                        } finally {
-                            busy = false
-                        }
-                    }
-                }
-            }
-            Updater.status?.let { Text(it, color = C.sub, fontSize = 14.sp, modifier = Modifier.weight(1f)) }
-        }
-        release?.notes?.takeIf { it.isNotBlank() }?.let { Text(it, color = C.sub, fontSize = 12.sp) }
     }
 }

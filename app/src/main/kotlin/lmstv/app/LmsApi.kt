@@ -12,6 +12,7 @@ import java.net.URL
 import java.text.Normalizer
 
 /** key = "1" (numbers/symbols) or "A".."Z", used by the alphabet index. */
+data class LmsPlayer(val id: String, val name: String, val connected: Boolean)
 data class Artist(val id: Int, val name: String, val key: String)
 data class Album(val id: Int, val title: String, val artist: String, val year: Int, val coverId: String?)
 data class Track(val id: Int, val title: String, val number: Int, val durationSec: Double)
@@ -246,6 +247,28 @@ class LmsApi(host: String, port: Int, val playerId: String, private val lyricsBa
     }
 
     suspend fun next() { rpc(playerId, "button", "jump_fwd") }
+
+    // ---- players / sync ----------------------------------------------------
+
+    suspend fun players(): List<LmsPlayer> =
+        rpc("-", "players", 0, 100).optJSONArray("players_loop").objects().map {
+            LmsPlayer(it.optString("playerid"), it.optString("name"), it.optInt("connected") == 1)
+        }
+
+    /** Ids of the players this one is synced with (empty if not synced). */
+    suspend fun syncedWith(): Set<String> =
+        rpc(playerId, "sync", "?").optString("_sync").split(',').map { it.trim() }
+            .filter { it.isNotEmpty() && it != "-" }.toSet()
+
+    /** Join [other]'s sync group, so this player follows what it plays. */
+    suspend fun syncTo(other: String) { rpc(other, "sync", playerId) }
+    suspend fun unsync() { rpc(playerId, "sync", "-") }
+
+    /** Name LMS shows for this player. */
+    suspend fun setName(name: String) { rpc(playerId, "name", name) }
+
+    /** Throws if the server can't be reached; used to test a manually entered address. */
+    suspend fun ping() { rpc("-", "version", "?") }
     suspend fun previous() { rpc(playerId, "button", "jump_rew") }
     suspend fun seek(sec: Double) { rpc(playerId, "time", sec.toInt()) }
     suspend fun jumpTo(index: Int) { rpc(playerId, "playlist", "index", index) }

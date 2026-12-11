@@ -21,6 +21,10 @@ object Prefs {
     fun dynamicTheme(c: Context): Boolean = sp(c).getBoolean("dynamic_theme", true)
     fun setDynamicTheme(c: Context, v: Boolean) = sp(c).edit().putBoolean("dynamic_theme", v).apply()
 
+    /** Name LMS shows for this player; null = device model. */
+    fun playerName(c: Context): String? = sp(c).getString("player_name", null)?.takeIf { it.isNotBlank() }
+    fun setPlayerName(c: Context, v: String) = sp(c).edit().putString("player_name", v).apply()
+
     /** Player id LMS knows us by. Shared by the player service and the UI. */
     fun mac(c: Context): String =
         sp(c).getString("mac", null)
