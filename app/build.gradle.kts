@@ -20,8 +20,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Bump BOTH for every release: versionCode by 1, versionName to match the git tag.
-        versionCode = 7
-        versionName = "0.6.1"
+        versionCode = 9
+        versionName = "0.7"
     }
     signingConfigs {
         if (keystoreProps.isNotEmpty()) {
@@ -45,12 +45,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
-    // Media3 marks its DataSource API "unstable"; don't let lint block release builds over it.
+    // Don't let lint block release builds.
     lint { checkReleaseBuilds = false; abortOnError = false }
 }
 dependencies {
     implementation(project(":slimproto"))
-    implementation("androidx.media3:media3-exoplayer:1.5.1")
 
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")

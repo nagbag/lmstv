@@ -14,14 +14,17 @@ class PlayerConfig(
     val mac: ByteArray,
     /** Name offered to LMS when it asks (only used if the user hasn't named the player in LMS). */
     val name: String = "LMS TV",
-    /** LMS transcodes anything above this down to it. */
-    val maxSampleRate: Int = 48_000,
+    /** Highest rate we accept; LMS won't send more than this. */
+    val maxSampleRate: Int = 192_000,
     /** Apply LMS volume (audg) in software. Set false to keep fixed full-scale and use TV/AVR volume. */
     val softwareVolume: Boolean = true,
 ) {
     // Model=squeezelite makes LMS treat us as a stock SqueezePlay-class software player.
+    // AccuratePlayPoints: our elapsed time is exact at the DAC, so LMS uses it as-is for sync
+    // instead of averaging. Formats: pcm (LMS transcodes FLAC/ALAC/AAC/Ogg/... to raw PCM for us)
+    // and mp3 (LMS has no mp3 -> pcm rule, so we decode MP3 ourselves).
     val capabilities: String
-        get() = "Model=squeezelite,ModelName=LMS TV,HasDigitalOut=1,MaxSampleRate=$maxSampleRate,flc,pcm,mp3,ogg,aac"
+        get() = "Model=squeezelite,ModelName=LMS TV,AccuratePlayPoints=1,HasDigitalOut=1,MaxSampleRate=$maxSampleRate,pcm,mp3"
 }
 
 fun parseMac(s: String): ByteArray =
@@ -60,6 +63,11 @@ class Strm(
     val command: Char,       // s=start p=pause u=unpause q=stop f=flush t=status a=skip-ahead
     val autostart: Char,     // '0' wait for 'u', '1' start at threshold, '2'/'3' = direct-stream variants
     val format: Char,        // p=pcm m=mp3 f=flac o=ogg a=aac ...
+    val pcmSampleSize: Char = '?',  // '0'=8 '1'=16 '2'=24 '3'=32 bit
+    val pcmSampleRate: Char = '?',  // see pcmRate()
+    val pcmChannels: Char = '?',    // '1' mono '2' stereo
+    val pcmEndian: Char = '?',      // '0' big '1' little
+    val threshold: Int = 0,         // KB of stream data before autostart / STMl
     val replayGain: Long,    // 16.16 fixed. For 't' it is the server timestamp to echo back.
     val serverPort: Int,
     val serverIp: Int,       // 0 => same host as the control connection
@@ -73,12 +81,17 @@ fun parseStrm(p: ByteArray): Strm {
     val command = u8().toChar()
     val autostart = u8().toChar()
     val format = u8().toChar()
-    b.position(b.position() + 4)                 // pcm size/rate/channels/endianness
-    repeat(7) { b.get() }                        // threshold, spdif, trans period/type, flags, out thresh, slaves
+    val size = u8().toChar()
+    val rate = u8().toChar()
+    val channels = u8().toChar()
+    val endian = u8().toChar()
+    val threshold = u8()
+    repeat(6) { b.get() }                        // spdif, trans period/type, flags, out thresh, slaves
     val gain = b.int.toLong() and 0xFFFFFFFFL
     val port = b.short.toInt() and 0xFFFF
     val ip = b.int
-    return Strm(command, autostart, format, gain, port, ip, String(p, 24, p.size - 24, ISO))
+    return Strm(command, autostart, format, size, rate, channels, endian, threshold, gain, port, ip,
+        String(p, 24, p.size - 24, ISO))
 }
 
 // ---------------------------------------------------------------------------
@@ -99,6 +112,7 @@ enum class StatEvent(val code: String) {
     Resumed("STMr"),
     Timer("STMt"),
     NotSupported("STMn"),     // cannot decode / stream failed
+    OutputUnderrun("STMo"),   // output ran dry while the stream is still coming
 }
 
 /** Thread-safe view of playback state, read when building STAT frames. */
@@ -109,6 +123,8 @@ data class PlaybackSnapshot(
     val outputBufferSize: Int = 0,
     val outputBufferFullness: Int = 0,
     val elapsedMs: Long = 0,
+    /** Player clock (ms) at which [elapsedMs] was true. 0 = now. */
+    val jiffies: Int = 0,
 )
 
 /** Player clock in ms, as sent to LMS in STAT; LMS's start-at times use the same clock. */
@@ -140,12 +156,19 @@ object Out {
         b.putInt(s.bufferSize).putInt(s.bufferFullness)
         b.putInt((s.bytesReceived ushr 32).toInt()).putInt(s.bytesReceived.toInt())
         b.putShort(0xFFFF.toShort())                      // signal strength: wired
-        b.putInt(jiffies()) // jiffies
+        b.putInt(if (s.jiffies != 0) s.jiffies else jiffies()) // jiffies, same instant as elapsed
         b.putInt(s.outputBufferSize).putInt(s.outputBufferFullness)
         b.putInt((s.elapsedMs / 1000).toInt()).putShort(0) // elapsed seconds, voltage
         b.putInt(s.elapsedMs.toInt())                     // elapsed ms
         b.putInt(serverTimestamp.toInt())
         b.putShort(0)                                     // error code
+        return b.array()
+    }
+
+    /** Any player -> server frame: [opcode:4][length:4 BE][payload]. */
+    fun frame(opcode: String, payload: ByteArray): ByteArray {
+        val b = ByteBuffer.allocate(8 + payload.size)
+        b.put(ascii(opcode)).putInt(payload.size).put(payload)
         return b.array()
     }
 

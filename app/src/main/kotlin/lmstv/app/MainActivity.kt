@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        android.util.Log.d("lmstv", "MainActivity onCreate (restored=${savedInstanceState != null})")
         applyIntent(intent)
         setContent { LmsTvApp(apiState) { host, port -> setServer(host, port) } }
     }

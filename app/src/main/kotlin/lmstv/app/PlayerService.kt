@@ -8,14 +8,21 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Process
 import android.util.Log
+import lmstv.slim.PcmEngine
 import lmstv.slim.PlayerConfig
 import lmstv.slim.SlimClient
 import lmstv.slim.parseMac
 
 class PlayerService : Service() {
     private var client: SlimClient? = null
-    private var backend: ExoBackend? = null
+
+    companion object {
+        /** The running player, for Settings (delay shift, sync readouts). Same process. */
+        @Volatile var engine: PcmEngine? = null
+            private set
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -33,22 +40,33 @@ class PlayerService : Service() {
 
         val server = Prefs.server(this) ?: run { stopSelf(); return }
         val mac = Prefs.mac(this)
+        val log: (String) -> Unit = { Log.d("lmstv", it) }
 
-        val be = ExoBackend(this).also { backend = it }
+        val e = PcmEngine(
+            AudioTrackSink(),
+            log = log,
+            onOutputThread = { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) },
+        )
+        e.driftCorrection = Prefs.driftCorrection(this)
+        Prefs.clockPpm(this)?.let { e.setLearnedClock(it) }
+        e.onClockLearned = { ppm -> Prefs.setClockPpm(this, ppm) }
+        engine = e
+
         val cl = SlimClient(
             server = server,
             config = PlayerConfig(parseMac(mac), name = Prefs.playerName(this) ?: Build.MODEL ?: "LMS TV"),
-            backend = be,
-            log = { Log.d("lmstv", it) },
+            engine = e,
+            log = log,
         ).also { client = it }
-        Thread({ cl.run() }, "slimproto").start()
+        Thread({ cl.run() }, "slimproto").apply { isDaemon = true }.start()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
         client?.close()
-        backend?.release()
+        engine?.close()
+        engine = null
         super.onDestroy()
     }
 

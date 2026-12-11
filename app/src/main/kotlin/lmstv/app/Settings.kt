@@ -197,7 +197,7 @@ fun SettingsScreen(
             fun setDelay(v: Int) {
                 // Move playback right away so the change is audible now, instead of waiting for
                 // LMS to decide we've drifted past the tolerance.
-                ExoBackend.current?.shiftNow((v - delay).toLong())
+                PlayerService.engine?.shift((v - delay).toLong())
                 delay = v
                 Prefs.setPlayDelay(ctx, v)
                 scope.launch {
@@ -229,33 +229,45 @@ fun SettingsScreen(
                 ActionButton("+", Modifier.width(56.dp)) { setTol(tol + 5) }
             }
 
-            // Drift readout, refreshed every second.
+            // Clock drift: the player measures its audio clock against the system clock and
+            // locks to it, so it doesn't wander away from the other players. Refreshed every second.
             var auto by remember { mutableStateOf(Prefs.driftCorrection(ctx)) }
-            Text("Correct this TV's clock drift automatically", color = C.sub, fontSize = 14.sp)
+            Text("Lock this TV's audio clock (corrects drift)", color = C.sub, fontSize = 14.sp)
             ActionButton(if (auto) "On" else "Off", Modifier.width(120.dp), accent = auto) {
                 auto = !auto
                 Prefs.setDriftCorrection(ctx, auto)
+                PlayerService.engine?.driftCorrection = auto
             }
             var tick by remember { mutableStateOf(0) }
             LaunchedEffect(Unit) { while (true) { kotlinx.coroutines.delay(1000); tick++ } }
             @Suppress("UNUSED_VARIABLE") val t = tick
-            val drift = SyncStats.driftPpm
+            val eng = PlayerService.engine
+            val clock = eng?.clockPpm
+            val se = eng?.clockSePpm
             Text(
-                if (drift == null) "Clock vs this TV: measuring (needs ~20 s of steady playback)"
-                else "Clock vs this TV: %+.0f ppm (%+.1f ms per minute)".format(drift, drift * 60 / 1000),
+                when {
+                    clock == null && se == null -> "Audio clock: measuring (needs about 20 s with the player active)"
+                    clock == null -> "Audio clock: measuring (accurate to %.0f ppm so far, used once under 10)".format(se)
+                    else -> "Audio clock vs system clock: %+.0f ppm (%+.1f ms per minute)".format(clock, clock * 60 / 1000) +
+                        if (se != null) ", accurate to %.0f ppm".format(se) else ""
+                },
                 color = C.text, fontSize = 14.sp,
             )
-            val group = SyncStats.groupErrorPpm
+            val exactAfter = eng?.exactAfterMs ?: -1L
             Text(
-                if (group == null) "Error vs group: measuring (needs 30 s synced)"
-                else "Error vs group (last 30 s): %+.0f ppm".format(group),
+                when {
+                    eng == null -> "Audio timing: player not running"
+                    !eng.outputOpen -> "Audio timing: audio output idle"
+                    eng.timingExact -> "Audio timing: exact (device timestamps came $exactAfter ms after the audio started)"
+                    else -> "Audio timing: rough (no device timestamps yet)"
+                },
                 color = C.text, fontSize = 14.sp,
             )
-            Text("Correction applied: %+.0f ppm".format(SyncStats.correctionPpm), color = C.text, fontSize = 14.sp)
-            val last = SyncStats.lastCorrection
+            Text("Correction applied: %+.0f ppm".format(eng?.correctionPpm ?: 0.0), color = C.text, fontSize = 14.sp)
+            val last = eng?.lastNudge
             Text(
-                "LMS nudges: ${SyncStats.lmsCorrections}" + if (last == null) "" else
-                    " (last: $last, ${(System.currentTimeMillis() - SyncStats.lastCorrectionAt) / 1000} s ago)",
+                "LMS nudges to this TV: ${eng?.nudges ?: 0}" + if (last == null) "" else
+                    " (last: $last, ${(System.currentTimeMillis() - (eng?.lastNudgeAtMs ?: 0L)) / 1000} s ago)",
                 color = C.text, fontSize = 14.sp,
             )
         }

@@ -41,9 +41,10 @@ object Prefs {
     fun driftCorrection(c: Context): Boolean = sp(c).getBoolean("drift_correction", true)
     fun setDriftCorrection(c: Context, v: Boolean) = sp(c).edit().putBoolean("drift_correction", v).apply()
 
-    /** Speed the drift correction settled on last time, so it starts there instead of relearning. */
-    fun learnedSpeed(c: Context): Float = sp(c).getFloat("learned_speed", 1f).coerceIn(0.995f, 1.005f)
-    fun setLearnedSpeed(c: Context, v: Float) = sp(c).edit().putFloat("learned_speed", v).apply()
+    /** This TV's audio clock vs its system clock (ppm) as last measured, so correction starts right away. */
+    fun clockPpm(c: Context): Double? =
+        if (sp(c).contains("clock_ppm")) sp(c).getFloat("clock_ppm", 0f).toDouble() else null
+    fun setClockPpm(c: Context, v: Double) = sp(c).edit().putFloat("clock_ppm", v.toFloat()).apply()
 
     /** LMS "minSyncAdjust": smallest drift (ms) LMS bothers correcting. LMS default 30, floor 10. */
     fun syncTolerance(c: Context): Int = sp(c).getInt("sync_tolerance_ms", 10)

@@ -161,7 +161,17 @@ class UpdateReceiver : BroadcastReceiver() {
                     c.startActivity(confirm)
                 }
             }
-            PackageInstaller.STATUS_SUCCESS -> Updater.status = "Updated."
+            PackageInstaller.STATUS_SUCCESS -> {
+                // Installing killed the old version. Open the new one in a fresh task, so the
+                // launcher doesn't bring back the old, dead task (which needed a force stop).
+                Updater.status = "Updated."
+                runCatching {
+                    c.startActivity(
+                        Intent(c, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                    )
+                }.onFailure { Log.w("lmstv", "relaunch after update failed: $it") }
+            }
             PackageInstaller.STATUS_FAILURE_ABORTED -> Updater.status = "Update cancelled."
             PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
                 Updater.status = "Install failed: the new APK is signed with a different key ($msg). Uninstall once and install the release APK by hand."
