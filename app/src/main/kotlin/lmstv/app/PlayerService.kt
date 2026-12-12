@@ -41,6 +41,7 @@ class PlayerService : Service() {
         val server = Prefs.server(this) ?: run { stopSelf(); return }
         val mac = Prefs.mac(this)
         val log: (String) -> Unit = { Log.d("lmstv", it) }
+        log("player service started (version ${Updater.currentVersion(this)})")
 
         val e = PcmEngine(
             AudioTrackSink(),
@@ -48,6 +49,7 @@ class PlayerService : Service() {
             onOutputThread = { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) },
         )
         e.driftCorrection = Prefs.driftCorrection(this)
+        e.playDelayMs = Prefs.playDelay(this).toLong()
         Prefs.clockPpm(this)?.let { e.setLearnedClock(it) }
         e.onClockLearned = { ppm -> Prefs.setClockPpm(this, ppm) }
         engine = e
@@ -64,6 +66,7 @@ class PlayerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
+        Log.d("lmstv", "player service stopping")
         client?.close()
         engine?.close()
         engine = null

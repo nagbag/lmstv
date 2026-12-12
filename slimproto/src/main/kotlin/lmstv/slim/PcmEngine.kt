@@ -72,6 +72,14 @@ class PcmEngine(
      */
     @Volatile var calibration = false
 
+    /**
+     * The user's sync delay (LMS playDelay), ms: + = this player is heard late, so it plays ahead.
+     * LMS allows for it on synced starts and in its sync checks, but not when it resumes a paused
+     * group, so [resume] adds it there. Without that the TV lost its delay on every resume.
+     */
+    @Volatile var playDelayMs = 0L
+    private var pausedWhilePlaying = false
+
     // ---- stats for the UI ------------------------------------------------------------
     @Volatile var nudges = 0; private set
     @Volatile var lastNudge: String? = null; private set
@@ -230,8 +238,8 @@ class PcmEngine(
     /** strm 'p' without interval. Silence from the write head on (about [maxQueuedMs] from now). */
     fun pause() {
         synchronized(lock) {
-            if (mode == Mode.PLAYING || mode == Mode.START_AT) mode = Mode.PAUSED
-            else if (mode == Mode.WAIT_START || mode == Mode.WAIT_THRESHOLD) mode = Mode.PAUSED
+            if (mode == Mode.PLAYING || mode == Mode.START_AT) { mode = Mode.PAUSED; pausedWhilePlaying = true }
+            else if (mode == Mode.WAIT_START || mode == Mode.WAIT_THRESHOLD) { mode = Mode.PAUSED; pausedWhilePlaying = false }
             lock.notifyAll()
         }
     }
@@ -242,9 +250,12 @@ class PcmEngine(
             when (mode) {
                 Mode.PAUSED, Mode.WAIT_START, Mode.WAIT_THRESHOLD -> {
                     if (tracks.isEmpty() && chunks.isEmpty()) { mode = Mode.STOPPED; return }
-                    if (atNanos != null) { mode = Mode.START_AT; startAtNanos = atNanos }
+                    // Synced resume of a paused group: LMS's start time leaves out playDelay.
+                    val delay = if (atNanos != null && mode == Mode.PAUSED && pausedWhilePlaying) playDelayMs else 0L
+                    if (atNanos != null) { mode = Mode.START_AT; startAtNanos = atNanos - delay * 1_000_000L }
                     else mode = Mode.PLAYING
-                    log("resume -> $mode" + if (atNanos != null) " in ${(atNanos - System.nanoTime()) / 1_000_000} ms" else "")
+                    log("resume -> $mode" + if (atNanos != null) " in ${(atNanos - System.nanoTime()) / 1_000_000} ms" +
+                        (if (delay != 0L) " (minus the $delay ms delay setting)" else "") else "")
                 }
                 else -> {}
             }
@@ -284,6 +295,11 @@ class PcmEngine(
         runCatching { outThread.join(500) }
         dispatcher.shutdownNow()
         synchronized(lock) { if (sinkRate != 0) { sink.close(); sinkRate = 0 } }
+    }
+
+    /** How long until everything written so far has been heard (the tail after a pause), ms. */
+    fun unheardMs(): Long = synchronized(lock) {
+        if (sinkRate == 0) 0L else maxOf(0L, (written - presentedLocked(System.nanoTime())) * 1000 / sinkRate)
     }
 
     /** State for a STAT frame. Elapsed and jiffies are for the same instant. */

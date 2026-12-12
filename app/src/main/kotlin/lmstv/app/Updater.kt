@@ -141,6 +141,10 @@ object Updater {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val pending = PendingIntent.getBroadcast(ctx, id, Intent(ctx, UpdateReceiver::class.java), flags)
+            // Shut the player down cleanly first (audio released, LMS told we've gone), so the
+            // installer doesn't kill it mid-playback. Restarted if the install doesn't happen.
+            runCatching { ctx.stopService(Intent(ctx, PlayerService::class.java)) }
+            Log.d("lmstv", "update: player stopped, handing ${apk.length()} bytes to the installer")
             s.commit(pending.intentSender)
         }
     }
@@ -161,21 +165,27 @@ class UpdateReceiver : BroadcastReceiver() {
                     c.startActivity(confirm)
                 }
             }
-            PackageInstaller.STATUS_SUCCESS -> {
-                // Installing killed the old version. Open the new one in a fresh task, so the
-                // launcher doesn't bring back the old, dead task (which needed a force stop).
-                Updater.status = "Updated."
-                runCatching {
-                    c.startActivity(
-                        Intent(c, MainActivity::class.java)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                    )
-                }.onFailure { Log.w("lmstv", "relaunch after update failed: $it") }
-            }
-            PackageInstaller.STATUS_FAILURE_ABORTED -> Updater.status = "Update cancelled."
-            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+            // Installing killed the old version; Android's installer offers Open. (Starting the
+            // app from here was tried in 0.7 and didn't help: Android blocks it from the background.)
+            PackageInstaller.STATUS_SUCCESS -> Updater.status = "Updated."
+            PackageInstaller.STATUS_FAILURE_ABORTED -> { Updater.status = "Update cancelled."; restartPlayer(c) }
+            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> {
                 Updater.status = "Install failed: the new APK is signed with a different key ($msg). Uninstall once and install the release APK by hand."
-            else -> Updater.status = "Install failed: ${msg ?: st}"
+                restartPlayer(c)
+            }
+            else -> { Updater.status = "Install failed: ${msg ?: st}"; restartPlayer(c) }
         }
+    }
+
+    private fun restartPlayer(c: Context) {
+        runCatching { c.startForegroundService(Intent(c, PlayerService::class.java)) }
+            .onFailure { Log.w("lmstv", "couldn't restart the player: $it") }
+    }
+}
+
+/** Logs the first start after an update, to help find why the app sometimes won't reopen. */
+class UpdatedReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) {
+        Log.d("lmstv", "app updated to ${Updater.currentVersion(c)} (${i.action})")
     }
 }

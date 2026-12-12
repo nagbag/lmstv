@@ -20,8 +20,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Bump BOTH for every release: versionCode by 1, versionName to match the git tag.
-        versionCode = 11
-        versionName = "0.7.2"
+        versionCode = 12
+        versionName = "0.7.3"
     }
     signingConfigs {
         if (keystoreProps.isNotEmpty()) {

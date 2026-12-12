@@ -59,6 +59,16 @@ class MainActivity : ComponentActivity() {
         setContent { LmsTvApp(apiState) { host, port -> setServer(host, port) } }
     }
 
+    override fun onResume() {
+        super.onResume()
+        android.util.Log.d("lmstv", "MainActivity resumed")
+    }
+
+    override fun onDestroy() {
+        android.util.Log.d("lmstv", "MainActivity destroyed (finishing=$isFinishing)")
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         applyIntent(intent)

@@ -14,7 +14,7 @@ import kotlin.system.exitProcess
 /**
  * Desktop player for testing: the real engine with a simulated DAC (no sound).
  *
- * usage: <lms-ip> [--mac aa:bb:cc:dd:ee:ff] [--name NAME] [--drift PPM] [--clicks FILE] [--android 1] [--downstream MS] [--calibrate 1]
+ * usage: <lms-ip> [--mac aa:bb:cc:dd:ee:ff] [--name NAME] [--drift PPM] [--clicks FILE] [--android 1] [--downstream MS] [--calibrate 1] [--inaccurate 1] [--delay MS]
  *  --drift   make the simulated DAC clock run PPM fast (or slow if negative)
  *  --clicks  every 2 s, write the System.nanoTime of every click heard so far (one per line)
  *  --android simulate Android AudioTrack timing quirks
@@ -41,6 +41,8 @@ fun main(args: Array<String>) {
     val engine = PcmEngine(sink, log)
     // --calibrate 1: sync check mode (leave out the odd half-second clicks of the click track).
     if (opts.containsKey("calibrate")) engine.calibration = true
+    // --delay MS: the player's LMS playDelay (set it in LMS too), as the app's delay setting does.
+    opts["delay"]?.let { engine.playDelayMs = it.toLong() }
     opts["clicks"]?.let { path ->
         thread(isDaemon = true, name = "clicks") {
             while (true) {
@@ -53,5 +55,5 @@ fun main(args: Array<String>) {
             }
         }
     }
-    SlimClient(args[0], 3483, PlayerConfig(mac, name = name), engine, log).run()
+    SlimClient(args[0], 3483, PlayerConfig(mac, name = name, accuratePlayPoints = !opts.containsKey("inaccurate")), engine, log).run()
 }

@@ -18,13 +18,16 @@ class PlayerConfig(
     val maxSampleRate: Int = 192_000,
     /** Apply LMS volume (audg) in software. Set false to keep fixed full-scale and use TV/AVR volume. */
     val softwareVolume: Boolean = true,
+    /** Testing only: false pretends to be a player without exact play points (most phone apps). */
+    val accuratePlayPoints: Boolean = true,
 ) {
     // Model=squeezelite makes LMS treat us as a stock SqueezePlay-class software player.
     // AccuratePlayPoints: our elapsed time is exact at the DAC, so LMS uses it as-is for sync
     // instead of averaging. Formats: pcm (LMS transcodes FLAC/ALAC/AAC/Ogg/... to raw PCM for us)
     // and mp3 (LMS has no mp3 -> pcm rule, so we decode MP3 ourselves).
     val capabilities: String
-        get() = "Model=squeezelite,ModelName=LMS TV,AccuratePlayPoints=1,HasDigitalOut=1,MaxSampleRate=$maxSampleRate,pcm,mp3"
+        get() = "Model=squeezelite,ModelName=LMS TV," + (if (accuratePlayPoints) "AccuratePlayPoints=1," else "") +
+            "HasDigitalOut=1,MaxSampleRate=$maxSampleRate,pcm,mp3"
 }
 
 fun parseMac(s: String): ByteArray =

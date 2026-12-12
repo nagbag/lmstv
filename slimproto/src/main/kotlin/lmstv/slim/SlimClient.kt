@@ -112,6 +112,13 @@ class SlimClient(
                     engine.pauseFor(ms)            // sync correction: no STMp, we carry on by ourselves
                 } else {
                     engine.pause(); sendStat(StatEvent.Paused)
+                    // The audio already queued keeps playing for a moment. When LMS resumes a
+                    // synced group it lines players up by where each one stopped (its last
+                    // STAT), so tell it as soon as the last sample has been heard.
+                    val tail = engine.unheardMs()
+                    for (extra in longArrayOf(40, 400)) ticker.schedule({
+                        try { if (out != null) sendStat(StatEvent.Timer, quiet = true) } catch (_: Exception) {}
+                    }, tail + extra, TimeUnit.MILLISECONDS)
                 }
             }
             'u' -> {

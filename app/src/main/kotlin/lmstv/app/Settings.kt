@@ -198,6 +198,7 @@ fun SettingsScreen(
                 // Move playback right away so the change is audible now, instead of waiting for
                 // LMS to decide we've drifted past the tolerance.
                 PlayerService.engine?.shift((v - delay).toLong())
+                PlayerService.engine?.playDelayMs = v.toLong()
                 delay = v
                 Prefs.setPlayDelay(ctx, v)
                 scope.launch {
