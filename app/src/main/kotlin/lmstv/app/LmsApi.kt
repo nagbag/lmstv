@@ -248,6 +248,10 @@ class LmsApi(host: String, port: Int, val playerId: String, private val lyricsBa
 
     suspend fun next() { rpc(playerId, "button", "jump_fwd") }
 
+    /** Play a URL (on the whole sync group), saving the queue so [endPreview] can bring it back. */
+    suspend fun preview(url: String, title: String) { rpc(playerId, "playlist", "preview", "url:$url", "title:$title") }
+    suspend fun endPreview() { rpc(playerId, "playlist", "preview", "cmd:stop") }
+
     // ---- players / sync ----------------------------------------------------
 
     suspend fun players(): List<LmsPlayer> =

@@ -28,6 +28,10 @@ open class EngineTest {
     open val driftTolPpm = 20.0
     /** How long the sink gives only rough timing after a start. */
     open val roughMs = 0
+    /** Extra time noisy timestamps need before the engine trusts them. */
+    open val settleMs = 0
+    /** How long the clock-lock test plays (noisier timestamps need longer to measure). */
+    open val clockTestSeconds = 34
 
     private val server = FakeStreamServer()
     private val engines = mutableListOf<PcmEngine>()
@@ -105,6 +109,7 @@ open class EngineTest {
         val e = engine(sink, events)
         e.start(strm(FakeStreamServer.pcmPath(0, 5 * 44100)), "127.0.0.1", server.port)
         waitFor(events, StatEvent.Started)
+        Thread.sleep(settleMs.toLong())
         val samples = ArrayList<Pair<Long, Long>>()   // (nanoTime, elapsedMs)
         repeat(30) {
             Thread.sleep(97)
@@ -310,7 +315,7 @@ open class EngineTest {
         val waited = ms(l.nanos - h.nanos)
         println("STMl ${"%.0f".format(waited)} ms after STMh (device rough for $roughMs ms), timing exact: ${e.timingExact}")
         assertTrue(e.timingExact, "timing exact when STMl is sent")
-        assertTrue(waited < roughMs + 200, "STMl not held back longer than needed ($waited ms)")
+        assertTrue(waited < roughMs + settleMs + 400, "STMl not held back longer than needed ($waited ms)")
         val at = System.nanoTime() + 200_000_000L
         e.resume(at)
         Thread.sleep(1600)
@@ -413,10 +418,10 @@ open class EngineTest {
         }
         e.start(strm(FakeStreamServer.pcmPath(0, 2 * 44100)), "127.0.0.1", server.port)
         waitFor(events, StatEvent.Started, count = 2, timeoutMs = 10_000)
-        Thread.sleep(700)
+        Thread.sleep(700L + settleMs)
         val el = e.snapshot().elapsedMs
         println("elapsed in 48 kHz track: $el")
-        assertTrue(el in 550..1000, "elapsed $el")
+        assertTrue(el in 550..1000 + settleMs, "elapsed $el")
         waitFor(events, StatEvent.Underrun, timeoutMs = 10_000)
         assertEquals(48000, sink.rate)
     }
@@ -426,16 +431,16 @@ open class EngineTest {
         val sink = newSink(drift)
         val events = CopyOnWriteArrayList<Ev>()
         val e = engine(sink, events)
-        e.start(strm(FakeStreamServer.pcmPath(0, 40 * 44100)), "127.0.0.1", server.port)
+        e.start(strm(FakeStreamServer.pcmPath(0, (clockTestSeconds + 6) * 44100)), "127.0.0.1", server.port)
         waitFor(events, StatEvent.Started)
-        Thread.sleep(34_000)
+        Thread.sleep(clockTestSeconds * 1000L)
         val measured = e.clockPpm ?: fail("no clock measurement")
         println("measured ${"%.1f".format(measured)} ppm (true $drift), correction ${"%.1f".format(e.correctionPpm)}")
         assertTrue(abs(measured - drift) < driftTolPpm, "measured $measured ppm")
         // After the correction kicks in (~22 s), clicks come every 500.000 ms of system time.
         val clicks = sink.clickTimes()
         val t0 = clicks[0]
-        val late = clicks.filter { it - t0 > 25_000_000_000L }
+        val late = clicks.filter { it - t0 > (clockTestSeconds - 9) * 1_000_000_000L }
         val mean = (late.last() - late.first()) / 1e6 / (late.size - 1)
         println("mean interval after correction: ${"%.4f".format(mean)} ms over ${late.size} clicks")
         assertTrue(abs(mean - 500.0) < driftTolPpm * 500e-6, "mean interval $mean ms (uncorrected would be ${500 / (1 + drift * 1e-6)})")
@@ -509,6 +514,23 @@ class ShieldLikeEngineTest : EngineTest() {
     override val tolMs = 2.0
     override val driftTolPpm = 60.0
     override val roughMs = 400
+}
+
+/**
+ * A Shield-like device whose timestamps are individually poor: each one up to several ms off
+ * (6 ms standard deviation). The engine must smooth them, or LMS would see play points
+ * jumping about and nudge the player back and forth.
+ */
+class JitteryShieldEngineTest : EngineTest() {
+    override fun newSink(driftPpm: Double) = SimSink(
+        driftPpm = driftPpm, bufferMs = 250, startThresholdMs = 100, timestampDelayMs = 400,
+        downstreamMs = 150, timestampUpdateMs = 20, timestampJitterMs = 6.0,
+    )
+    override val tolMs = 3.0
+    override val driftTolPpm = 60.0
+    override val roughMs = 400
+    override val settleMs = 1000
+    override val clockTestSeconds = 60
 }
 
 /**

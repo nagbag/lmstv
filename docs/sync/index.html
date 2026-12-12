@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LMS TV sync check</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; font: 17px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #111418; color: #e8eaed; }
+  main { max-width: 34rem; margin: 0 auto; padding: 1.2rem 1rem 3rem; }
+  h1 { font-size: 1.35rem; margin: 0 0 .6rem; }
+  ol { padding-left: 1.3rem; margin: .4rem 0 1.2rem; color: #b8bcc4; }
+  li { margin: .25rem 0; }
+  button { width: 100%; font: inherit; font-size: 1.2rem; font-weight: 600; padding: .95rem; border: 0; border-radius: .8rem; background: #3d7cf5; color: #fff; }
+  button.stop { background: #444a55; }
+  #meter { height: .5rem; border-radius: .25rem; background: #252a31; margin: .9rem 0; overflow: hidden; }
+  #meter div { height: 100%; width: 0; background: #4caf50; transition: width .1s; }
+  #big { font-size: 2.1rem; font-weight: 700; margin: 1rem 0 .2rem; min-height: 2.6rem; }
+  #action { font-size: 1.25rem; color: #9fd0ff; min-height: 1.8rem; }
+  #detail { color: #8b919b; font-size: .92rem; margin-top: .8rem; white-space: pre-line; }
+  .ok { color: #7bd88f; } .warn { color: #ffb74d; } .bad { color: #ff7a7a; }
+</style>
+</head>
+<body>
+<main>
+  <h1>LMS TV sync check</h1>
+  <ol>
+    <li>On the TV: Settings &rarr; Sync &rarr; <b>Sync check</b>, then <b>Start</b>. The TV must already be synced with your other player.</li>
+    <li>Stand where you normally listen and press <b>Listen</b> below. You'll hear a tick every second from each speaker.</li>
+    <li>After a few seconds this page shows how far out the TV is. On the TV, add the number it says to the delay. The reading updates every couple of seconds, so you can watch it go to 0.</li>
+  </ol>
+  <button id="go">Listen</button>
+  <div id="meter"><div></div></div>
+  <div id="big"></div>
+  <div id="action"></div>
+  <div id="detail"></div>
+</main>
+<script src="sync.js"></script>
+<script>
+'use strict';
+const WINDOW_S = 7, EVERY_MS = 2000;
+const $ = (id) => document.getElementById(id);
+let ctx = null, stream = null, node = null, ring = null, filled = 0, pos = 0, timer = null, history = [];
+
+function show(big, cls, action, detail) {
+  $('big').textContent = big; $('big').className = cls || '';
+  $('action').textContent = action || '';
+  $('detail').textContent = detail || '';
+}
+
+async function start() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+    });
+  } catch (e) {
+    show('No microphone', 'bad', '', 'This page needs the microphone. Allow it and try again. (' + e.name + ')');
+    return;
+  }
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.resume();
+  const src = ctx.createMediaStreamSource(stream);
+  node = ctx.createScriptProcessor(4096, 1, 1);
+  ring = new Float32Array(Math.round(ctx.sampleRate * WINDOW_S));
+  filled = 0; pos = 0; history = [];
+  node.onaudioprocess = (ev) => {
+    const x = ev.inputBuffer.getChannelData(0);
+    let peak = 0;
+    for (let i = 0; i < x.length; i++) {
+      ring[pos] = x[i]; pos = (pos + 1) % ring.length;
+      const a = Math.abs(x[i]); if (a > peak) peak = a;
+    }
+    filled = Math.min(ring.length, filled + x.length);
+    $('meter').firstChild.style.width = Math.min(100, Math.max(0, (20 * Math.log10(peak + 1e-9) + 60) / 60 * 100)) + '%';
+  };
+  const mute = ctx.createGain(); mute.gain.value = 0;
+  src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  $('go').textContent = 'Stop'; $('go').className = 'stop';
+  show('Listening…', '', '', 'Keep the phone still and quiet nearby.');
+  timer = setInterval(measure, EVERY_MS);
+}
+
+function stop() {
+  clearInterval(timer); timer = null;
+  if (node) node.disconnect();
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (ctx) ctx.close();
+  ctx = stream = node = null;
+  $('go').textContent = 'Listen'; $('go').className = '';
+  $('meter').firstChild.style.width = '0';
+}
+
+function measure() {
+  if (!ctx || filled < ctx.sampleRate * 4) return;
+  const n = filled, x = new Float32Array(n);
+  for (let i = 0; i < n; i++) x[i] = ring[(pos - n + i + ring.length) % ring.length];
+  const r = SyncCheck.analyze(x, ctx.sampleRate);
+  if (!r.ok) {
+    let why;
+    if (!r.refHeard && !r.tvHeard) why = 'Can\'t hear any ticks. Is the sync check started on the TV, and the volume up?';
+    else if (!r.tvHeard) why = 'Can hear the other player but not the TV. Turn the TV up, check Sync check is started on the TV, or move closer to it.';
+    else if (!r.refHeard) why = 'Can hear the TV but not the other player. Turn it up or move closer to it. Is the TV synced with it?';
+    else why = 'Hearing ticks, but not clearly enough yet. Keep still and keep it quiet.';
+    show('…', '', '', why);
+    return;
+  }
+  const d = r.deltaMs, a = Math.abs(d), ms = Math.round(a);
+  history.push(d); if (history.length > 5) history.shift();
+  const steady = r.spreadMs < 2.5 && Math.abs(r.driftMsPer10s) < 3;
+  let big, cls, action;
+  if (a < 1.5) { big = 'In sync'; cls = 'ok'; action = 'Within ' + Math.max(1, Math.ceil(a)) + ' ms. Nothing to change.'; }
+  else if (d > 0) { big = 'TV ' + ms + ' ms late'; cls = a < 5 ? 'ok' : 'warn'; action = 'On the TV: change the delay by +' + ms; }
+  else { big = 'TV ' + ms + ' ms early'; cls = a < 5 ? 'ok' : 'warn'; action = 'On the TV: change the delay by -' + ms; }
+  const lines = [];
+  lines.push('Measured ' + (d >= 0 ? '+' : '') + d.toFixed(1) + ' ms from ' + r.pairs + ' tick pairs, +/-' + r.spreadMs.toFixed(1) + ' ms between ticks.');
+  if (!steady) lines.push('Not steady yet (the gap moved ' + r.driftMsPer10s.toFixed(1) + ' ms per 10 s). If you just changed the delay, wait for the next reading. If it keeps moving, the players are drifting apart: that\'s the players\' timing, not your delay.');
+  if (history.length >= 3) {
+    const lo = Math.min(...history), hi = Math.max(...history);
+    lines.push('Last ' + history.length + ' readings: ' + history.map((v) => (v >= 0 ? '+' : '') + v.toFixed(1)).join(', ') + ' ms' + (hi - lo < 2 ? ' (steady)' : ''));
+  }
+  lines.push('Levels: TV ' + r.tvLevelDb.toFixed(0) + ' dB, other player ' + r.refLevelDb.toFixed(0) + ' dB.');
+  if (r.others.length) lines.push('Also heard other players at ' + r.others.map((o) => (o.offsetMs >= 0 ? '+' : '') + o.offsetMs.toFixed(0) + ' ms').join(', ') + ' from the loudest one. The reading is against the loudest.');
+  show(big, cls, action, lines.join('\n'));
+}
+
+$('go').onclick = () => { if (timer) stop(); else start(); };
+if (!window.isSecureContext || !navigator.mediaDevices) show('', 'bad', '', 'Open this page over https (nagbag.github.io/lmstv/sync) so it can use the microphone.');
+</script>
+</body>
+</html>

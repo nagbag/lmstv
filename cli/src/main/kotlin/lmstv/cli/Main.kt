@@ -14,7 +14,7 @@ import kotlin.system.exitProcess
 /**
  * Desktop player for testing: the real engine with a simulated DAC (no sound).
  *
- * usage: <lms-ip> [--mac aa:bb:cc:dd:ee:ff] [--name NAME] [--drift PPM] [--clicks FILE] [--android 1] [--downstream MS]
+ * usage: <lms-ip> [--mac aa:bb:cc:dd:ee:ff] [--name NAME] [--drift PPM] [--clicks FILE] [--android 1] [--downstream MS] [--calibrate 1]
  *  --drift   make the simulated DAC clock run PPM fast (or slow if negative)
  *  --clicks  every 2 s, write the System.nanoTime of every click heard so far (one per line)
  *  --android simulate Android AudioTrack timing quirks
@@ -39,6 +39,8 @@ fun main(args: Array<String>) {
     ) else SimSink(driftPpm = drift, capture = false)
     val log: (String) -> Unit = { System.out.println("${System.nanoTime() / 1_000_000} [$name] $it"); System.out.flush() }
     val engine = PcmEngine(sink, log)
+    // --calibrate 1: sync check mode (leave out the odd half-second clicks of the click track).
+    if (opts.containsKey("calibrate")) engine.calibration = true
     opts["clicks"]?.let { path ->
         thread(isDaemon = true, name = "clicks") {
             while (true) {

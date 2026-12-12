@@ -205,6 +205,9 @@ fun SettingsScreen(
                         .getOrElse { "failed: ${it.message}" }
                 }
             }
+            var showCheck by remember { mutableStateOf(false) }
+            ActionButton("Sync check with your phone…", Modifier.width(320.dp)) { showCheck = true }
+            if (showCheck) SyncCheckDialog(api, delay, { setDelay(it) }) { showCheck = false }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActionButton("-10", Modifier.width(64.dp)) { setDelay(delay - 10) }
                 ActionButton("-1", Modifier.width(56.dp)) { setDelay(delay - 1) }
@@ -331,7 +334,7 @@ fun SettingsScreen(
 
 /** D-pad friendly text box: focus shows a white border, OK opens the on-screen keyboard. */
 @Composable
-private fun InputField(
+internal fun InputField(
     value: String,
     onChange: (String) -> Unit,
     hint: String,
@@ -365,4 +368,4 @@ private fun InputField(
     }
 }
 
-private fun signedMs(v: Int) = (if (v > 0) "+" else "") + "$v ms"
+internal fun signedMs(v: Int) = (if (v > 0) "+" else "") + "$v ms"

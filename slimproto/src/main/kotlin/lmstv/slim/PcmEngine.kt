@@ -4,8 +4,11 @@ import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToLong
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -60,6 +63,14 @@ class PcmEngine(
     private fun applyCorrection() {
         correctionPpm = if (driftCorrection) -(clockPpm ?: 0.0).coerceIn(-MAX_CORRECTION, MAX_CORRECTION) else 0.0
     }
+
+    /**
+     * Sync check: instead of the audio, play a low beep at every whole second of media time.
+     * The sync check track has a high beep at the same moments, so a phone listening to the
+     * group hears this player's beep and the other players' beeps apart, and the gap between
+     * them is how far this player is out.
+     */
+    @Volatile var calibration = false
 
     // ---- stats for the UI ------------------------------------------------------------
     @Volatile var nudges = 0; private set
@@ -153,7 +164,7 @@ class PcmEngine(
     }
 
     @Volatile private var running = true
-    private val outThread = Thread({ outputLoop() }, "pcm-out").apply { isDaemon = true; priority = Thread.MAX_PRIORITY; start() }
+    private val outThread = Thread({ outputLoop() }, "pcm-out").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
 
     // =================================================================================
     // Commands from SlimClient (reader thread)
@@ -256,6 +267,7 @@ class PcmEngine(
                 lastNudgeAtMs = System.currentTimeMillis()
             }
             if (mode != Mode.PLAYING || sinkRate == 0) return
+            startCheck = null   // the start is being moved on purpose
             val frames = ms * sinkRate / 1000
             if (frames > 0) pendingSkip += frames else pendingSilence += -frames
             log((if (fromLms) "LMS: " else "") + if (ms > 0) "skip ahead $ms ms" else "hold ${-ms} ms")
@@ -433,8 +445,6 @@ class PcmEngine(
     val timingExact: Boolean get() = synchronized(lock) { sinkRate != 0 && presentedExact }
     /** How long after the last start the device's real timestamps arrived (ms), -1 = not yet. */
     @Volatile var exactAfterMs = -1L; private set
-    /** Last rough (play head) reading, to learn how far the play head runs ahead of the DAC. */
-    private var lastRough: SinkTimestamp? = null
     /** Learned: the device's rough play head leads what's heard by this much (ms). */
     @Volatile var roughLeadMs = 0.0; private set
     private var roughLeadKnown = false
@@ -444,28 +454,111 @@ class PcmEngine(
     private fun presentedLocked(now: Long): Long {
         if (sinkRate == 0) { presentedExact = false; return 0 }
         val ts = sink.timestamp()?.takeIf { it.nanoTime >= tsValidAfter }
-        presentedExact = ts?.exact == true
-        if (ts != null && !ts.exact) lastRough = ts
-        val rough = lastRough
-        if (ts != null && ts.exact && rough != null) {
-            // First real timestamp after rough ones: how far ahead was the rough play head?
-            lastRough = null
-            val leadMs = (rough.frame - ts.frame + (ts.nanoTime - rough.nanoTime) * sinkRate / 1e9) * 1000.0 / sinkRate
-            if (leadMs in -5.0..600.0) {
-                roughLeadMs = if (roughLeadKnown) 0.5 * roughLeadMs + 0.5 * leadMs else leadMs
-                roughLeadKnown = true
+        val p = when {
+            ts == null -> written - sink.latencyFrames
+            ts.exact -> timing.position(ts, now)
+            else -> ts.frame - (roughLeadMs * sinkRate / 1000).toLong() + (now - ts.nanoTime) * sinkRate / 1_000_000_000L
+        }
+        // Exact = real timestamps, and enough of them for the smoothing to be trusted.
+        presentedExact = ts?.exact == true && timing.settled
+        if (presentedExact && timing.takeNewReading()) {
+            // Learn how far the play head runs ahead of what's heard, for the next time timing
+            // is rough (just after a start). Averaged: the head moves in steps on real devices.
+            val h = sink.headPosition()
+            if (h != null) {
+                val leadMs = (h - p) * 1000.0 / sinkRate
+                if (leadMs in -5.0..600.0) {
+                    roughLeadMs = if (roughLeadKnown) roughLeadMs + 0.05 * (leadMs - roughLeadMs) else leadMs
+                    roughLeadKnown = true
+                }
             }
         }
         if (presentedExact && exactAfterMs < 0 && feedStartNanos != 0L) {
             exactAfterMs = (now - feedStartNanos) / 1_000_000
-            log("device timing exact ${exactAfterMs} ms after start" + if (roughLeadKnown) " (its rough play head led by %.1f ms)".format(roughLeadMs) else "")
-        }
-        val p = when {
-            ts == null -> written - sink.latencyFrames
-            ts.exact -> ts.frame + (now - ts.nanoTime) * sinkRate / 1_000_000_000L
-            else -> ts.frame - (roughLeadMs * sinkRate / 1000).toLong() + (now - ts.nanoTime) * sinkRate / 1_000_000_000L
+            log("device timing exact ${exactAfterMs} ms after start" + (if (roughLeadKnown) " (its rough play head led by %.1f ms)".format(roughLeadMs) else "") +
+                ", timestamp jitter %.1f ms".format(timingJitterMs))
         }
         return p.coerceIn(0, written)
+    }
+
+    /** Typical error of a single device timestamp (ms), as seen by [timing]. */
+    @Volatile var timingJitterMs = 0.0; private set
+
+    private val timing = TimingFilter()
+
+    /**
+     * Smooths the device's timestamps. Within a session the DAC position is a straight line in
+     * time (rate = sample rate corrected by the learned clock), so instead of trusting the last
+     * timestamp alone, the line is placed through the median of the last few seconds of them.
+     * Single timestamps on real devices can be several ms off; the median isn't. That keeps the
+     * play points LMS sees steady (so it doesn't nudge the player back and forth) and start
+     * times exact. Lock held.
+     */
+    private inner class TimingFilter {
+        private val cap = 200
+        private val frames = LongArray(cap)
+        private val nanos = LongArray(cap)
+        private var count = 0
+        private var head = 0                 // next slot
+        private var lastNanos = Long.MIN_VALUE
+        private var underruns = 0
+        private var outliers = 0
+        private var anchorNanos = 0L         // the line: frame [anchorFrame] at [anchorNanos]
+        private var anchorFrame = 0.0
+        private val scratch = DoubleArray(cap)
+        /** Readings in the current fit, and the time they span. */
+        private var used = 0
+        private var spanNanos = 0L
+        /** Expected error of the fitted position (ms): the median of [used] readings. */
+        private val errorMs get() = if (used < 4) Double.MAX_VALUE else 1.25 * timingJitterMs / kotlin.math.sqrt(used.toDouble())
+        /** Good enough to report and start on (within about 1.5 ms, or 1 s of readings). */
+        val settled get() = used >= 4 && (errorMs < 1.5 || spanNanos >= 1_000_000_000L)
+        /** Good enough to check a start against (within about 0.5 ms, or all we'll get). */
+        val precise get() = used >= 4 && (errorMs < 0.5 || spanNanos >= 2_900_000_000L)
+        private var newReading = false
+        fun takeNewReading() = newReading.also { newReading = false }
+
+        fun reset() { count = 0; head = 0; lastNanos = Long.MIN_VALUE; outliers = 0; used = 0; spanNanos = 0 }
+
+        private fun framesPerNano() = sinkRate * (1 + (clockPpm ?: 0.0) * 1e-6) / 1e9
+
+        fun position(ts: SinkTimestamp, now: Long): Long {
+            val r = framesPerNano()
+            if (ts.nanoTime != lastNanos) {
+                lastNanos = ts.nanoTime
+                val u = sink.underruns
+                if (u != underruns) { underruns = u; count = 0; head = 0 }   // the line breaks when the device runs dry
+
+                if (count >= 8) {
+                    // A jump that persists (not a stray reading): start the line again.
+                    val residualMs = (ts.frame - (anchorFrame + (ts.nanoTime - anchorNanos) * r)) / sinkRate * 1000
+                    outliers = if (abs(residualMs) > 30) outliers + 1 else 0
+                    if (outliers >= 4) { count = 0; head = 0; outliers = 0; log("device timing jumped: re-measuring") }
+                }
+                frames[head] = ts.frame; nanos[head] = ts.nanoTime
+                head = (head + 1) % cap
+                if (count < cap) count++
+                // Use the last 3 s (or what we have).
+                var n = 0
+                for (i in 0 until count) {
+                    val k = (head - 1 - i + cap) % cap
+                    if (ts.nanoTime - nanos[k] > 3_000_000_000L) break
+                    scratch[n++] = frames[k] - (nanos[k] - ts.nanoTime) * r
+                    spanNanos = ts.nanoTime - nanos[k]
+                }
+                used = n
+                newReading = true
+                java.util.Arrays.sort(scratch, 0, n)
+                anchorFrame = if (n % 2 == 1) scratch[n / 2] else (scratch[n / 2 - 1] + scratch[n / 2]) / 2
+                anchorNanos = ts.nanoTime
+                if (n >= 4) {
+                    for (i in 0 until n) scratch[i] = abs(scratch[i] - anchorFrame)
+                    java.util.Arrays.sort(scratch, 0, n)
+                    timingJitterMs = 1.4826 * scratch[n / 2] / sinkRate * 1000
+                }
+            }
+            return (anchorFrame + (now - anchorNanos) * r).toLong()
+        }
     }
 
     private fun segAt(frame: Long): Seg? {
@@ -522,8 +615,7 @@ class PcmEngine(
                         val (t, m) = headMedia()
                         sinkRate = openRate; lastRate = openRate
                         resetTimeline(t, m)
-                        tsValidAfter = System.nanoTime()
-                        lastRough = null
+                        tsValidAfter = System.nanoTime(); timing.reset()
                         idleSinceNanos = System.nanoTime()
                         fresh = true
                     }
@@ -534,8 +626,7 @@ class PcmEngine(
                     sink.flush()
                     synchronized(lock) {
                         resetTimeline(null, 0.0)
-                        tsValidAfter = System.nanoTime()
-                        lastRough = null
+                        tsValidAfter = System.nanoTime(); timing.reset()
                         fresh = true
                     }
                 }
@@ -644,7 +735,9 @@ class PcmEngine(
                 if (gapFrames > 0) pendingSilence += gapFrames
                 else if (gapFrames < 0) pendingSkip += -gapFrames   // late: catch up
                 // Timing still rough (device has no timestamp yet): check the start once it has.
-                startCheck = if (presentedExact) null else (written + gapFrames) to startAtNanos
+                // Check the start again once timing is known precisely (fixes a start made on
+                // rough or not-yet-steady timing).
+                startCheck = (written + gapFrames) to startAtNanos
                 log("start-at: ${gapFrames * 1000 / sinkRate} ms of lead-in" + if (presentedExact) "" else " (rough timing: no device timestamp yet)")
             }
             else -> {}
@@ -705,6 +798,7 @@ class PcmEngine(
                     buf[(n + f) * 2 + 1] = src[sf * 2 + 1] * gr
                 }
             }
+            if (calibration) syncCheckBeeps(buf, n, outN, c.mediaFrame + c.pos, take, t.rate, gl, gr)
             c.pos += take; bufferedFrames -= take
             n += outN; outPos += outN
             endOfMediaOut = null
@@ -729,6 +823,20 @@ class PcmEngine(
             n = want
         } else underrunSent = false
         return n
+    }
+
+    /** Sync check: replace the audio with a 4 ms 1250 Hz beep at each whole second of media. */
+    private fun syncCheckBeeps(buf: FloatArray, at: Int, outN: Int, media0: Long, take: Int, rate: Int,
+                               gl: Float, gr: Float) {
+        val len = rate * BEEP_MS / 1000
+        for (f in 0 until outN) {
+            val x = (media0 + f.toLong() * take / outN) % rate
+            val v = if (x < len) {
+                val w = 0.5 * (1 - cos(2 * PI * x / len))
+                (BEEP_LEVEL * w * sin(2 * PI * BEEP_HZ * x / rate)).toFloat()
+            } else 0f
+            buf[(at + f) * 2] = v * gl; buf[(at + f) * 2 + 1] = v * gr
+        }
     }
 
     /** Wait until everything written has been heard. */
@@ -781,14 +889,15 @@ class PcmEngine(
             }
             // A start made while timing was rough: now that it's exact, fix any error.
             val sc = startCheck
-            if (sc != null && presentedExact && mode == Mode.PLAYING && p > sc.first) {
+            if (sc != null && now - sc.second > 10_000_000_000L) startCheck = null
+            else if (sc != null && presentedExact && timing.precise && mode == Mode.PLAYING && p > sc.first) {
                 startCheck = null
-                val heardAt = now + (sc.first - p) * 1_000_000_000L / sinkRate
-                val errMs = (heardAt - sc.second) / 1_000_000
-                if (abs(errMs) in 1..500) {
-                    val frames = abs(errMs) * sinkRate / 1000
+                val heardAt = now + (sc.first - p) * 1e9 / sinkRate
+                val errMs = (heardAt - sc.second) / 1e6
+                if (abs(errMs) in 1.0..500.0) {
+                    val frames = (abs(errMs) * sinkRate / 1000).roundToLong()
                     if (errMs > 0) pendingSkip += frames else pendingSilence += frames
-                    log("start was ${if (errMs > 0) "late" else "early"} by ${abs(errMs)} ms (rough timing): corrected")
+                    log("start was ${if (errMs > 0) "late" else "early"} by ${"%.1f".format(abs(errMs))} ms: corrected")
                 }
             }
             while (segs.size > 2 && segs.elementAt(1).outStart <= p) segs.removeFirst()
@@ -917,6 +1026,9 @@ class PcmEngine(
         }
     }
 
+    // Last, so the output thread only starts once everything above is initialised.
+    init { outThread.start() }
+
     companion object {
         const val MAX_BUFFER_SECONDS = 15
         const val MAX_CORRECTION = 2000.0
@@ -926,6 +1038,10 @@ class PcmEngine(
         const val STML_WAIT_MS = 1500L
         /** Start once this much audio is buffered if it's arriving fast (see push). */
         const val EARLY_START_MS = 500
+        /** Sync check beep: this player's (the track's beep is the same shape at 5000 Hz). */
+        const val BEEP_MS = 4
+        const val BEEP_HZ = 1250.0
+        const val BEEP_LEVEL = 0.7
         private const val IDLE_CLOSE_NANOS = 60_000_000_000L
     }
 }
