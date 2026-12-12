@@ -283,6 +283,21 @@ open class EngineTest {
         assertTrue(firstNew - flushedAt < 600_000_000L, "new audio follows the stop quickly")
     }
 
+    @Test fun deviceNeverRunsDry() {
+        // Steady playback must keep the device's own buffer fed, however much latency there is
+        // after it (on a TV the DAC can be 100+ ms behind the play head).
+        val sink = newSink()
+        val events = CopyOnWriteArrayList<Ev>()
+        val e = engine(sink, events)
+        e.start(strm(FakeStreamServer.pcmPath(0, 5 * 44100)), "127.0.0.1", server.port)
+        waitFor(events, StatEvent.Started)
+        Thread.sleep(3000)
+        println("underruns in 3 s of playback: ${sink.underruns}")
+        assertEquals(0, sink.underruns, "device ran dry")
+        val iv = intervalsMs(sink.clickTimes())
+        iv.forEach { assertTrue(abs(it - 500.0) < 0.05, "interval $it ms") }
+    }
+
     @Test fun firstSyncedStartWaitsForExactTiming() {
         // Fresh device (rough timing for a while): STMl is held back until timing is exact, so
         // the synced start lands on time without needing a correction afterwards.
@@ -298,11 +313,13 @@ open class EngineTest {
         assertTrue(waited < roughMs + 200, "STMl not held back longer than needed ($waited ms)")
         val at = System.nanoTime() + 200_000_000L
         e.resume(at)
-        Thread.sleep(1400)
-        val c = sink.clickTimes().first { it > at - 50_000_000L }
-        val err = ms(c - at)
-        println("first synced start: first sample ${"%.3f".format(err)} ms off")
-        assertTrue(abs(err) < tolMs, "first sample $err ms off")
+        Thread.sleep(1600)
+        // Media time 1.0 s must be heard 1.0 s after the start time. (If the device's latency is
+        // longer than LMS's 200 ms the start is late and catches up by skipping.)
+        val c = sink.clickTimes().first { it > at + 800_000_000L }
+        val err = ms(c - (at + 1_000_000_000L))
+        println("first synced start: ${"%.3f".format(err)} ms off")
+        assertTrue(abs(err) < tolMs, "first synced start $err ms off")
     }
 
     @Test fun unsyncedSkipStartsQuickly() {
@@ -474,6 +491,20 @@ class AndroidLikeEngineTest : EngineTest() {
     override fun newSink(driftPpm: Double) = SimSink(
         driftPpm = driftPpm, bufferMs = 300, startThresholdMs = 100, timestampDelayMs = 400,
         downstreamMs = 30, timestampUpdateMs = 20, timestampJitterMs = 0.5,
+    )
+    override val tolMs = 2.0
+    override val driftTolPpm = 60.0
+    override val roughMs = 400
+}
+
+/**
+ * Like an Nvidia Shield on HDMI: as Android-like, but the DAC is 150 ms behind the play head
+ * (mixer, HAL, TV). The device's own buffer is still 100 ms.
+ */
+class ShieldLikeEngineTest : EngineTest() {
+    override fun newSink(driftPpm: Double) = SimSink(
+        driftPpm = driftPpm, bufferMs = 250, startThresholdMs = 100, timestampDelayMs = 400,
+        downstreamMs = 150, timestampUpdateMs = 20, timestampJitterMs = 0.5,
     )
     override val tolMs = 2.0
     override val driftTolPpm = 60.0

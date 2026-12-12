@@ -18,7 +18,10 @@ class SimSink(
     private val startThresholdMs: Int = 0,
     /** Like AudioTrack.getTimestamp: no real timestamp for this long after a start, only a rough play head. */
     private val timestampDelayMs: Int = 0,
-    /** Latency after the "play head" (mixer, HAL): the rough head runs this far ahead of the DAC. */
+    /**
+     * Latency after the "play head" (mixer, HAL): the head runs this far ahead of the DAC. If the
+     * head finds our buffer empty, a real device plays silence: counted in [underruns].
+     */
     private val downstreamMs: Int = 0,
     /** Real timestamps only update this often (ms) ... */
     private val timestampUpdateMs: Int = 0,
@@ -44,6 +47,7 @@ class SimSink(
     private var heard = FloatArray(0)      // interleaved stereo, abs frame index
     private val clickFrames = ArrayList<Long>()   // abs frames where a click (|x| > clickThreshold) starts
     private var lastLoud = Long.MIN_VALUE / 2
+    private var starved = false
     @Volatile var clickThreshold = 0.45f
 
     override val latencyFrames: Int get() = rate * bufferMs / 1000
@@ -69,7 +73,23 @@ class SimSink(
             played = absWritten
             dry = true
             if (!fresh && due - absWritten > rate / 1000) _underruns++
-        } else if (due > played) played = due
+        } else {
+            if (due > played) played = due
+            // The head (mixer) reads downstreamMs ahead of the DAC. Ignore the start-up, where
+            // a real device wouldn't have reached the DAC yet.
+            val ds = rate.toLong() * downstreamMs / 1000
+            if (ds > 0 && now - a.nanos > 2_000_000L * downstreamMs) {
+                if (played + ds > absWritten + rate / 1000) { if (!starved) { starved = true; _underruns++ } }
+                else starved = false
+            }
+        }
+    }
+
+    override fun headPosition(): Long? = synchronized(lock) {
+        if (rate == 0) return null
+        advance(System.nanoTime())
+        val head = if (dry) played else minOf(played + rate.toLong() * downstreamMs / 1000, absWritten)
+        head - absBase
     }
 
     override fun write(buf: FloatArray, frames: Int) {

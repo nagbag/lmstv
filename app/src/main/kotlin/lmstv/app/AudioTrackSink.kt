@@ -21,6 +21,8 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
     private val ts = AudioTimestamp()
     private var rawHigh = 0L          // unwrapping the 32-bit frame position
     private var lastRaw = 0L
+    private var headHigh = 0L         // same for the play head
+    private var lastHead = 0L
     private var underrunBase = 0
     // Android's first timestamps after a start can be stale or stuck (ExoPlayer distrusts them
     // too): only trust them once the frame position has moved on from the first one we saw.
@@ -66,6 +68,7 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
             .build()
         bufferFrames = t.bufferSizeInFrames
         rawHigh = 0; lastRaw = 0
+        headHigh = 0; lastHead = 0
         createdNanos = System.nanoTime()
         firstTsFrame = -1; advancing = false
         t.play()
@@ -96,6 +99,20 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
                     val head = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
                     SinkTimestamp(head, System.nanoTime(), exact = false)
                 }
+            } catch (e: IllegalStateException) {
+                null
+            }
+        }
+    }
+
+    override fun headPosition(): Long? {
+        synchronized(lock) {
+            val t = track ?: return null
+            return try {
+                val raw = t.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                if (raw < lastHead && lastHead - raw > 0x80000000L) headHigh += 0x100000000L
+                lastHead = raw
+                headHigh + raw
             } catch (e: IllegalStateException) {
                 null
             }

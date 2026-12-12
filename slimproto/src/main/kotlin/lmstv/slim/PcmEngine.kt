@@ -451,7 +451,7 @@ class PcmEngine(
             // First real timestamp after rough ones: how far ahead was the rough play head?
             lastRough = null
             val leadMs = (rough.frame - ts.frame + (ts.nanoTime - rough.nanoTime) * sinkRate / 1e9) * 1000.0 / sinkRate
-            if (leadMs in -5.0..300.0) {
+            if (leadMs in -5.0..600.0) {
                 roughLeadMs = if (roughLeadKnown) 0.5 * roughLeadMs + 0.5 * leadMs else leadMs
                 roughLeadKnown = true
             }
@@ -566,11 +566,14 @@ class PcmEngine(
                 if (hold) { maybeIdleClose(); continue }
                 if (firstBlock > 0) clock.restart(sinkRate, sink.underruns)
 
-                // Keep at most maxQueuedMs ahead of the DAC (but always enough for the device to start).
+                // Keep at most maxQueuedMs in the device's buffer (but always enough for it to start).
+                // Measured from its play head, not from what's heard: on a TV the DAC can be 100+ ms
+                // behind the head, and pacing on that would starve the device's buffer.
                 val aheadMs = synchronized(lock) {
                     if (sinkRate == 0) 0 else {
                         val limit = maxOf(maxQueuedMs.toLong(), (sink.startThresholdFrames + sinkRate / 50L) * 1000 / sinkRate)
-                        ((written - presentedLocked(System.nanoTime())) * 1000 / sinkRate - limit).toInt()
+                        val taken = sink.headPosition() ?: presentedLocked(System.nanoTime())
+                        ((written - taken) * 1000 / sinkRate - limit).toInt()
                     }
                 }
                 if (aheadMs > 0) {
@@ -606,6 +609,7 @@ class PcmEngine(
                 }
                 events()
                 clock.sample(sink.timestamp(), sink.underruns)
+                reportUnderruns()
                 maybeIdleClose()
             } catch (e: InterruptedException) {
                 if (!running) return
@@ -789,6 +793,20 @@ class PcmEngine(
             }
             while (segs.size > 2 && segs.elementAt(1).outStart <= p) segs.removeFirst()
         }
+    }
+
+    private var underrunsSeen = 0
+    private var underrunLogNanos = 0L
+
+    /** Logs (at most every 5 s) when the device ran dry: a glitch the listener heard. */
+    private fun reportUnderruns() {
+        val u = sink.underruns
+        if (u == underrunsSeen) return
+        val now = System.nanoTime()
+        if (now - underrunLogNanos < 5_000_000_000L) return
+        log("audio device ran dry ${u - underrunsSeen} time(s) (total $u)")
+        underrunsSeen = u
+        underrunLogNanos = now
     }
 
     private fun maybeIdleClose() {

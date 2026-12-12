@@ -15,6 +15,13 @@ interface AudioSink {
     fun write(buf: FloatArray, frames: Int)
     /** Which frame (counted from open/flush) is at the DAC at [SinkTimestamp.nanoTime]; null until known. */
     fun timestamp(): SinkTimestamp?
+    /**
+     * Frames (since open/flush) the device has taken from our buffer so far: Android's play
+     * head. Ahead of [timestamp]'s frame by the latency after it (mixer, HAL, HDMI, TV), which
+     * can be 100 ms or more. Pacing must use this, not [timestamp], or the device's own buffer
+     * runs dry. null = not available.
+     */
+    fun headPosition(): Long? = null
     /** Device buffering in frames: a fallback until [timestamp] gives real numbers. */
     val latencyFrames: Int
     /** Times the device ran dry. The clock-drift measurement restarts when this changes. */

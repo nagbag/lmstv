@@ -14,7 +14,7 @@ import kotlin.system.exitProcess
 /**
  * Desktop player for testing: the real engine with a simulated DAC (no sound).
  *
- * usage: <lms-ip> [--mac aa:bb:cc:dd:ee:ff] [--name NAME] [--drift PPM] [--clicks FILE] [--android 1]
+ * usage: <lms-ip> [--mac aa:bb:cc:dd:ee:ff] [--name NAME] [--drift PPM] [--clicks FILE] [--android 1] [--downstream MS]
  *  --drift   make the simulated DAC clock run PPM fast (or slow if negative)
  *  --clicks  every 2 s, write the System.nanoTime of every click heard so far (one per line)
  *  --android simulate Android AudioTrack timing quirks
@@ -31,9 +31,11 @@ fun main(args: Array<String>) {
     val name = opts["name"] ?: "LMS TV (cli)"
     val drift = opts["drift"]?.toDouble() ?: 0.0
     // --android: behave like an Android AudioTrack (start threshold, late and jittery timestamps).
+    // --downstream MS: latency after the play head (default 30; a TV on HDMI can be 150+).
+    val downstream = opts["downstream"]?.toInt() ?: 30
     val sink = if (opts.containsKey("android")) SimSink(
-        driftPpm = drift, capture = false, bufferMs = 300, startThresholdMs = 100, timestampDelayMs = 400,
-        downstreamMs = 30, timestampUpdateMs = 20, timestampJitterMs = 0.5,
+        driftPpm = drift, capture = false, bufferMs = maxOf(300, 130 + downstream), startThresholdMs = 100, timestampDelayMs = 400,
+        downstreamMs = downstream, timestampUpdateMs = 20, timestampJitterMs = 0.5,
     ) else SimSink(driftPpm = drift, capture = false)
     val log: (String) -> Unit = { System.out.println("${System.nanoTime() / 1_000_000} [$name] $it"); System.out.flush() }
     val engine = PcmEngine(sink, log)
