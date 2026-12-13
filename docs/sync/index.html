@@ -25,9 +25,9 @@
 <main>
   <h1>LMS TV sync check</h1>
   <ol>
-    <li>On the TV: Settings &rarr; Sync &rarr; <b>Sync check</b>, then <b>Start</b>. The TV must already be synced with your other player.</li>
+    <li id="step1">On the TV: Settings &rarr; Sync &rarr; <b>Sync check</b>, then <b>Start</b>. The TV must already be synced with your other player.</li>
     <li>Stand where you normally listen and press <b>Listen</b> below. You'll hear a tick every second from each speaker.</li>
-    <li>After a few seconds this page shows how far out the TV is. On the TV, add the number it says to the delay. The reading updates every couple of seconds, so you can watch it go to 0.</li>
+    <li id="step3">After a few seconds this page shows how far out the TV is. On the TV, add the number it says to the delay. The reading updates every couple of seconds, so you can watch it go to 0.</li>
   </ol>
   <button id="go">Listen</button>
   <div id="meter"><div></div></div>
@@ -39,6 +39,9 @@
 <script>
 'use strict';
 const WINDOW_S = 7, EVERY_MS = 2000;
+// Which player makes the low ticks: the TV app (default) or the phone player app (?player=phone).
+const WHO = new URLSearchParams(location.search).get('player') === 'phone' ? 'phone' : 'TV';
+const Who = WHO === 'TV' ? 'TV' : 'Phone';
 const $ = (id) => document.getElementById(id);
 let ctx = null, stream = null, node = null, ring = null, filled = 0, pos = 0, timer = null, history = [];
 
@@ -97,9 +100,9 @@ function measure() {
   const r = SyncCheck.analyze(x, ctx.sampleRate);
   if (!r.ok) {
     let why;
-    if (!r.refHeard && !r.tvHeard) why = 'Can\'t hear any ticks. Is the sync check started on the TV, and the volume up?';
-    else if (!r.tvHeard) why = 'Can hear the other player but not the TV. Turn the TV up, check Sync check is started on the TV, or move closer to it.';
-    else if (!r.refHeard) why = 'Can hear the TV but not the other player. Turn it up or move closer to it. Is the TV synced with it?';
+    if (!r.refHeard && !r.tvHeard) why = 'Can\'t hear any ticks. Is the sync check started on the ' + WHO + ', and the volume up?';
+    else if (!r.tvHeard) why = 'Can hear the other player but not the ' + WHO + '. Turn it up, check the sync check is started on it, or move closer to it.';
+    else if (!r.refHeard) why = 'Can hear the ' + WHO + ' but not the other player. Turn it up or move closer to it. Is the ' + WHO + ' synced with it?';
     else why = 'Hearing ticks, but not clearly enough yet. Keep still and keep it quiet.';
     show('…', '', '', why);
     return;
@@ -109,8 +112,8 @@ function measure() {
   const steady = r.spreadMs < 2.5 && Math.abs(r.driftMsPer10s) < 3;
   let big, cls, action;
   if (a < 1.5) { big = 'In sync'; cls = 'ok'; action = 'Within ' + Math.max(1, Math.ceil(a)) + ' ms. Nothing to change.'; }
-  else if (d > 0) { big = 'TV ' + ms + ' ms late'; cls = a < 5 ? 'ok' : 'warn'; action = 'On the TV: change the delay by +' + ms; }
-  else { big = 'TV ' + ms + ' ms early'; cls = a < 5 ? 'ok' : 'warn'; action = 'On the TV: change the delay by -' + ms; }
+  else if (d > 0) { big = Who + ' ' + ms + ' ms late'; cls = a < 5 ? 'ok' : 'warn'; action = 'On the ' + WHO + ': change the delay by +' + ms; }
+  else { big = Who + ' ' + ms + ' ms early'; cls = a < 5 ? 'ok' : 'warn'; action = 'On the ' + WHO + ': change the delay by -' + ms; }
   const lines = [];
   lines.push('Measured ' + (d >= 0 ? '+' : '') + d.toFixed(1) + ' ms from ' + r.pairs + ' tick pairs, +/-' + r.spreadMs.toFixed(1) + ' ms between ticks.');
   if (!steady) lines.push('Not steady yet (the gap moved ' + r.driftMsPer10s.toFixed(1) + ' ms per 10 s). If you just changed the delay, wait for the next reading. If it keeps moving, the players are drifting apart: that\'s the players\' timing, not your delay.');
@@ -118,12 +121,18 @@ function measure() {
     const lo = Math.min(...history), hi = Math.max(...history);
     lines.push('Last ' + history.length + ' readings: ' + history.map((v) => (v >= 0 ? '+' : '') + v.toFixed(1)).join(', ') + ' ms' + (hi - lo < 2 ? ' (steady)' : ''));
   }
-  lines.push('Levels: TV ' + r.tvLevelDb.toFixed(0) + ' dB, other player ' + r.refLevelDb.toFixed(0) + ' dB.');
+  lines.push('Levels: ' + WHO + ' ' + r.tvLevelDb.toFixed(0) + ' dB, other player ' + r.refLevelDb.toFixed(0) + ' dB.');
   if (r.others.length) lines.push('Also heard other players at ' + r.others.map((o) => (o.offsetMs >= 0 ? '+' : '') + o.offsetMs.toFixed(0) + ' ms').join(', ') + ' from the loudest one. The reading is against the loudest.');
   show(big, cls, action, lines.join('\n'));
 }
 
 $('go').onclick = () => { if (timer) stop(); else start(); };
+if (WHO === 'phone') {
+  document.title = 'LMS Phone Player sync check';
+  document.querySelector('h1').textContent = 'LMS Phone Player sync check';
+  $('step1').innerHTML = 'In the LMS Phone Player app: <b>Sync check</b> &rarr; <b>Start the ticks</b>. The phone must already be synced with your other player.';
+  $('step3').textContent = 'After a few seconds this page shows how far out the phone is. In the phone app, change the delay by the number it says. The reading updates every couple of seconds, so you can watch it go to 0.';
+}
 if (!window.isSecureContext || !navigator.mediaDevices) show('', 'bad', '', 'Open this page over https (nagbag.github.io/lmstv/sync) so it can use the microphone.');
 </script>
 </body>

@@ -20,8 +20,8 @@ android {
         minSdk = 26
         targetSdk = 34
         // Bump BOTH for every release: versionCode by 1, versionName to match the git tag.
-        versionCode = 12
-        versionName = "0.7.3"
+        versionCode = 13
+        versionName = "0.7.4"
     }
     signingConfigs {
         if (keystoreProps.isNotEmpty()) {
@@ -50,6 +50,7 @@ android {
 }
 dependencies {
     implementation(project(":slimproto"))
+    implementation(project(":shared"))
 
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")

@@ -1,4 +1,4 @@
-package lmstv.app
+package lmstv.shared
 
 import android.util.Log
 import kotlinx.coroutines.Dispatchers

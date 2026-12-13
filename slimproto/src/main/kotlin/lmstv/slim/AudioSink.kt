@@ -26,6 +26,11 @@ interface AudioSink {
     val latencyFrames: Int
     /** Times the device ran dry. The clock-drift measurement restarts when this changes. */
     val underruns: Int get() = 0
+    /**
+     * Times the output moved to another device (e.g. phone speaker to Bluetooth). Latency and
+     * timestamps change with it, so timing is measured again from scratch.
+     */
+    val routeChanges: Int get() = 0
     /** The device won't start playing until this many frames are queued (Android's start threshold). */
     val startThresholdFrames: Int get() = 0
     /** Drop everything not yet played and keep playing. Frame counting restarts at 0. */

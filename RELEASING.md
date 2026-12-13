@@ -55,3 +55,21 @@ Run everything from the root build shell, in the project folder:
 - Release builds are signed with your key, debug builds (installDebug) with a throwaway key.
   Android won't update one over the other: `adb uninstall lmstv.app` before switching.
 - Only ever put release builds on the Shield.
+
+## Phone player (lmstv.phone)
+
+A separate app for Android phones, built from the same engine. It doesn't touch the TV's updates:
+it goes out as a GitHub *pre-release*, which the TV updater ignores (it only looks at the latest
+full release).
+
+1. In `phone/build.gradle.kts`, bump `versionCode` by 1 and set `versionName`.
+2. Build and publish:
+   ```
+   P=0.1
+   ./gradlew :phone:assembleRelease
+   cp phone/build/outputs/apk/release/phone-release.apk /tmp/lmstv-phone-$P.apk
+   gh release create "phone-v$P" /tmp/lmstv-phone-$P.apk --prerelease --title "Phone player $P" --notes "What changed"
+   ```
+3. On the phone, open https://github.com/nagbag/lmstv/releases/download/phone-v$P/lmstv-phone-$P.apk
+   and install it (allow the browser to install apps when asked). Updates install over the top
+   as long as they're signed with the same key.

@@ -7,4 +7,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "lmstv"
 include(":slimproto", ":cli")
-if (System.getenv("ANDROID_HOME") != null || file("local.properties").exists()) include(":app")
+// Android modules need the SDK: the TV app, the phone player and the code they share.
+if (System.getenv("ANDROID_HOME") != null || file("local.properties").exists()) include(":shared", ":app", ":phone")

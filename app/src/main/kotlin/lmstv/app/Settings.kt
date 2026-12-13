@@ -1,5 +1,7 @@
 package lmstv.app
 
+import lmstv.shared.FoundServer
+import lmstv.shared.discoverServers
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -216,7 +218,7 @@ fun SettingsScreen(
                 ActionButton("+1", Modifier.width(56.dp)) { setDelay(delay + 1) }
                 ActionButton("+10", Modifier.width(64.dp)) { setDelay(delay + 10) }
                 ActionButton("Reset", Modifier.width(90.dp)) { setDelay(0) }
-                lmsDelay?.let { Text("LMS has: $it", color = C.sub, fontSize = 12.sp) }
+                lmsDelay?.let { Text("LMS has: $it" + if (delay < 0) " (the TV holds itself back ${-delay} ms)" else "", color = C.sub, fontSize = 12.sp) }
             }
 
             // How far off LMS lets the group drift before nudging (LMS won't go below 10 ms).

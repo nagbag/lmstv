@@ -273,8 +273,9 @@ class LmsApi(host: String, port: Int, val playerId: String, private val lyricsBa
 
     /** LMS "Player audio delay" (ms) used when this player is synced; positive = this player sounds late. */
     suspend fun playDelay(): Int = rpc(playerId, "playerpref", "playDelay", "?").optString("_p2").toIntOrNull() ?: 0
-    // LMS ignores a plain 0 here (it reads 0 as "no value"), so send "0.0" for zero.
-    suspend fun setPlayDelay(ms: Int) { rpc(playerId, "playerpref", "playDelay", if (ms == 0) "0.0" else ms.toString()) }
+    // LMS only takes a whole number of 0 or more (anything else is silently ignored). A negative
+    // delay is done by the player itself (PcmEngine.holdMs), so LMS gets 0 for it.
+    suspend fun setPlayDelay(ms: Int) { rpc(playerId, "playerpref", "playDelay", maxOf(0, ms).toString()) }
 
     suspend fun setSyncTolerance(ms: Int) { rpc(playerId, "playerpref", "minSyncAdjust", ms.toString()) }
 

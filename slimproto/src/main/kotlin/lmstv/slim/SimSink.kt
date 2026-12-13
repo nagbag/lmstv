@@ -53,6 +53,21 @@ class SimSink(
     override val latencyFrames: Int get() = rate * bufferMs / 1000
     override val startThresholdFrames: Int get() = rate * startThresholdMs / 1000
     override val underruns: Int get() = synchronized(lock) { _underruns }
+    @Volatile override var routeChanges = 0; private set
+
+    /**
+     * Like moving Android's output to a device with [extraMs] more latency (phone speaker to
+     * Bluetooth): from now on everything is heard that much later.
+     */
+    fun reroute(extraMs: Int) {
+        require(extraMs >= 0)
+        synchronized(lock) {
+            val now = System.nanoTime()
+            advance(now)
+            if (!dry) anchors += Anchor(played, now + extraMs * 1_000_000L, dacRate)
+            routeChanges++
+        }
+    }
 
     override fun open(rate: Int) {
         synchronized(lock) {
@@ -68,6 +83,7 @@ class SimSink(
     private fun advance(now: Long) {
         if (dry || anchors.isEmpty()) return
         val a = anchors.last()
+        if (now < a.nanos) return          // rerouted: nothing heard until the new device starts
         val due = a.frame + ((now - a.nanos) / 1e9 * a.dacRate).toLong()
         if (due >= absWritten) {
             played = absWritten
@@ -182,6 +198,15 @@ class SimSink(
 
     /** Debug: where the DAC timeline was (re)started: abs frame @ nanoTime. */
     fun anchorsDebug(): List<String> = synchronized(lock) { anchors.map { "${it.frame}@${it.nanos / 1_000_000}" } }
+
+    /** Abs frame heard at nanoTime [t] (only for times already past or within the current anchor). */
+    fun frameAt(t: Long): Long = synchronized(lock) {
+        var a = anchors.first()
+        var next: Anchor? = null
+        for (x in anchors) if (x.nanos <= t) a = x else { next = x; break }
+        val f = a.frame + ((t - a.nanos) / 1e9 * a.dacRate).toLong()
+        if (next != null) minOf(f, next.frame) else f
+    }
 
     /** nanoTime when abs frame [k] was heard. */
     fun timeOf(k: Long): Long = synchronized(lock) { timeOfLocked(k) }

@@ -73,11 +73,23 @@ class PcmEngine(
     @Volatile var calibration = false
 
     /**
-     * The user's sync delay (LMS playDelay), ms: + = this player is heard late, so it plays ahead.
-     * LMS allows for it on synced starts and in its sync checks, but not when it resumes a paused
-     * group, so [resume] adds it there. Without that the TV lost its delay on every resume.
+     * The user's sync delay, ms: + = this player is heard late, so it plays ahead; - = heard
+     * early, so it plays behind.
+     *
+     * The + part is LMS's playDelay. LMS allows for it on synced starts and in its sync checks,
+     * but not when it resumes a paused group, so [resume] adds it there (without that the TV
+     * lost its delay on every resume).
+     *
+     * LMS won't take a negative playDelay (its minimum is 0), so the - part is done here: synced
+     * starts land that much later, and the position we report is the one that far ahead on our
+     * timeline, so LMS sees us in sync. Changing it while playing is fixed up by LMS's own sync
+     * check (it sees us ahead or behind and nudges us), just like a change to its playDelay.
      */
     @Volatile var playDelayMs = 0L
+    /** The part of [playDelayMs] for LMS (it only takes 0 or more). */
+    val lmsPlayDelayMs: Long get() = maxOf(0L, playDelayMs)
+    /** The part of [playDelayMs] done here: how long we hold our output back, ms. */
+    val holdMs: Long get() = maxOf(0L, -playDelayMs)
     private var pausedWhilePlaying = false
 
     // ---- stats for the UI ------------------------------------------------------------
@@ -251,7 +263,7 @@ class PcmEngine(
                 Mode.PAUSED, Mode.WAIT_START, Mode.WAIT_THRESHOLD -> {
                     if (tracks.isEmpty() && chunks.isEmpty()) { mode = Mode.STOPPED; return }
                     // Synced resume of a paused group: LMS's start time leaves out playDelay.
-                    val delay = if (atNanos != null && mode == Mode.PAUSED && pausedWhilePlaying) playDelayMs else 0L
+                    val delay = if (atNanos != null && mode == Mode.PAUSED && pausedWhilePlaying) lmsPlayDelayMs else 0L
                     if (atNanos != null) { mode = Mode.START_AT; startAtNanos = atNanos - delay * 1_000_000L }
                     else mode = Mode.PLAYING
                     log("resume -> $mode" + if (atNanos != null) " in ${(atNanos - System.nanoTime()) / 1_000_000} ms" +
@@ -316,7 +328,9 @@ class PcmEngine(
             // Until the device gives a real timestamp (a moment after each start) our position is
             // only roughly known; elapsed 0 tells LMS "no play point yet" so it won't nudge on it.
             // A device that never gives one gets rough numbers after 2 s rather than none.
-            elapsedMs = elapsedMsLocked(now).let { if (presentedExact || now - feedStartNanos > 2_000_000_000L) it else 0L },
+            elapsedMs = elapsedMsLocked(now).let {
+                if (presentedExact || now - feedStartNanos > 2_000_000_000L && now - routeChangeNanos > 2_000_000_000L) it else 0L
+            },
             jiffies = (now / 1_000_000).toInt(),
         )
     }
@@ -466,9 +480,20 @@ class PcmEngine(
     private var roughLeadKnown = false
     private var roughWarned = false
 
+    /** Events that break the device's timeline: it ran dry, or the output moved to another device. */
+    private fun breaks() = sink.underruns + sink.routeChanges
+    private var routeChangesSeen = 0
+    private var routeChangeNanos = 0L
+
     /** Frame (since open/flush) at the DAC at [now]. Lock held. */
     private fun presentedLocked(now: Long): Long {
         if (sinkRate == 0) { presentedExact = false; return 0 }
+        val rc = sink.routeChanges
+        if (rc != routeChangesSeen) {
+            routeChangesSeen = rc
+            routeChangeNanos = now
+            log("audio output changed: measuring its timing again")
+        }
         val ts = sink.timestamp()?.takeIf { it.nanoTime >= tsValidAfter }
         val p = when {
             ts == null -> written - sink.latencyFrames
@@ -542,8 +567,16 @@ class PcmEngine(
             val r = framesPerNano()
             if (ts.nanoTime != lastNanos) {
                 lastNanos = ts.nanoTime
-                val u = sink.underruns
-                if (u != underruns) { underruns = u; count = 0; head = 0 }   // the line breaks when the device runs dry
+                val u = breaks()
+                if (u != underruns) { underruns = u; count = 0; head = 0 }   // the line breaks when the device runs dry or moves
+                val prev = (head - 1 + cap) % cap
+                if (count > 0 && ts.frame == frames[prev] && ts.nanoTime - nanos[prev] > 5_000_000L) {
+                    // The DAC isn't moving (e.g. the output just moved to another device and it
+                    // hasn't started yet): not a point on the line. Start again once it moves.
+                    count = 0; head = 0; used = 0; spanNanos = 0; outliers = 0
+                    frames[0] = ts.frame; nanos[0] = ts.nanoTime; head = 1; count = 1
+                    return (anchorFrame + (now - anchorNanos) * r).toLong()
+                }
 
                 if (count >= 8) {
                     // A jump that persists (not a stray reading): start the line again.
@@ -586,7 +619,9 @@ class PcmEngine(
     private fun mediaAt(seg: Seg, frame: Long) = seg.mediaStart + (frame - seg.outStart) * seg.ratio
 
     private fun elapsedMsLocked(now: Long): Long {
-        val p = presentedLocked(now)
+        // With a hold, what LMS should see is what we'll play that much later (past the write
+        // head that's the current segment carried on, which is right while playing).
+        val p = presentedLocked(now) + if (sinkRate == 0) 0 else holdMs * sinkRate / 1000
         val seg = segAt(p) ?: return 0
         val t = seg.track ?: return 0
         if (t.rate == 0 || t.cancelled) return 0
@@ -671,7 +706,7 @@ class PcmEngine(
                     }
                 }
                 if (hold) { maybeIdleClose(); continue }
-                if (firstBlock > 0) clock.restart(sinkRate, sink.underruns)
+                if (firstBlock > 0) clock.restart(sinkRate, breaks())
 
                 // Keep at most maxQueuedMs in the device's buffer (but always enough for it to start).
                 // Measured from its play head, not from what's heard: on a TV the DAC can be 100+ ms
@@ -685,7 +720,7 @@ class PcmEngine(
                 }
                 if (aheadMs > 0) {
                     events()
-                    clock.sample(sink.timestamp(), sink.underruns)
+                    clock.sample(sink.timestamp(), breaks())
                     Thread.sleep(aheadMs.coerceIn(1, 10).toLong())
                     continue
                 }
@@ -715,7 +750,7 @@ class PcmEngine(
                     synchronized(lock) { if (!flushRequested) written += frames }
                 }
                 events()
-                clock.sample(sink.timestamp(), sink.underruns)
+                clock.sample(sink.timestamp(), breaks())
                 reportUnderruns()
                 maybeIdleClose()
             } catch (e: InterruptedException) {
@@ -742,10 +777,11 @@ class PcmEngine(
             Mode.STOPPED, Mode.PAUSED, Mode.WAIT_START, Mode.WAIT_THRESHOLD -> return silence()
             Mode.START_AT -> {
                 if (chunks.isEmpty()) return silence()
-                // Silence until the first sample lands exactly on startAtNanos.
+                // Silence until the first sample lands exactly on startAtNanos (+ our hold).
                 val now = System.nanoTime()
+                val target = startAtNanos + holdMs * 1_000_000L
                 val headTime = now + (written - presentedLocked(now)) * 1_000_000_000L / sinkRate
-                val gapFrames = (startAtNanos - headTime) * sinkRate / 1_000_000_000L
+                val gapFrames = (target - headTime) * sinkRate / 1_000_000_000L
                 if (gapFrames >= want) return silence()
                 mode = Mode.PLAYING
                 if (gapFrames > 0) pendingSilence += gapFrames
@@ -753,7 +789,7 @@ class PcmEngine(
                 // Timing still rough (device has no timestamp yet): check the start once it has.
                 // Check the start again once timing is known precisely (fixes a start made on
                 // rough or not-yet-steady timing).
-                startCheck = (written + gapFrames) to startAtNanos
+                startCheck = (written + gapFrames) to target
                 log("start-at: ${gapFrames * 1000 / sinkRate} ms of lead-in" + if (presentedExact) "" else " (rough timing: no device timestamp yet)")
             }
             else -> {}

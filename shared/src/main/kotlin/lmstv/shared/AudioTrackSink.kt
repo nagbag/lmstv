@@ -1,7 +1,8 @@
-package lmstv.app
+package lmstv.shared
 
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioRouting
 import android.media.AudioTimestamp
 import android.media.AudioTrack
 import android.util.Log
@@ -14,7 +15,7 @@ import lmstv.slim.SinkTimestamp
  * makes sync and exact start times possible. flush() makes a fresh AudioTrack so frame
  * counting reliably restarts at 0 (what ExoPlayer does too).
  */
-class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
+class AudioTrackSink(private val targetBufferMs: Int = 100, private val tag: String = "lmstv") : AudioSink {
     @Volatile private var track: AudioTrack? = null
     private var rate = 0
     private var bufferFrames = 0
@@ -33,6 +34,24 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
     override val latencyFrames: Int get() = bufferFrames
     override val startThresholdFrames: Int get() = bufferFrames
     override val underruns: Int get() = runCatching { (track?.underrunCount ?: 0) + underrunBase }.getOrDefault(underrunBase)
+
+    // Output moved to another device (speaker, headphones, Bluetooth, HDMI...): its latency and
+    // timestamps change, so the engine re-measures. Counted only when the device really changes.
+    @Volatile override var routeChanges = 0; private set
+    private var routedId: Int? = null
+    private val onRouting = AudioRouting.OnRoutingChangedListener { router ->
+        synchronized(lock) {
+            if (router !== track) return@OnRoutingChangedListener
+            val dev = router.routedDevice
+            val id = dev?.id
+            if (routedId != null && id != routedId) {
+                routeChanges++
+                firstTsFrame = -1; advancing = false      // distrust timestamps until they move again
+                Log.d(tag, "audio output moved to ${dev?.productName ?: "?"} (type ${dev?.type ?: -1})")
+            }
+            if (id != null) routedId = id
+        }
+    }
 
     private val lock = Any()
 
@@ -67,13 +86,16 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
             .setBufferSizeInBytes(maxOf(minBytes, wantFrames * 8))
             .build()
         bufferFrames = t.bufferSizeInFrames
+        routedId = null
+        // Callbacks on the main thread (null handler); fine, they only take the lock briefly.
+        t.addOnRoutingChangedListener(onRouting, null)
         rawHigh = 0; lastRaw = 0
         headHigh = 0; lastHead = 0
         createdNanos = System.nanoTime()
         firstTsFrame = -1; advancing = false
         t.play()
         track = t
-        Log.d("lmstv", "AudioTrack $rate Hz, buffer $bufferFrames frames (${bufferFrames * 1000 / rate} ms), min ${minBytes / 8}")
+        Log.d(tag, "AudioTrack $rate Hz, buffer $bufferFrames frames (${bufferFrames * 1000 / rate} ms), min ${minBytes / 8}")
     }
 
     override fun write(buf: FloatArray, frames: Int) {
@@ -82,7 +104,7 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
         val total = frames * 2
         while (off < total) {
             val n = t.write(buf, off, total - off, AudioTrack.WRITE_BLOCKING)
-            if (n <= 0) { Log.w("lmstv", "AudioTrack write returned $n"); return }
+            if (n <= 0) { Log.w(tag, "AudioTrack write returned $n"); return }
             off += n
         }
     }
@@ -124,7 +146,7 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
         if (firstTsFrame < 0) { firstTsFrame = frame; return false }
         if (frame <= firstTsFrame) return false
         advancing = true
-        Log.d("lmstv", "AudioTrack timestamps usable ${(System.nanoTime() - createdNanos) / 1_000_000} ms after start")
+        Log.d(tag, "AudioTrack timestamps usable ${(System.nanoTime() - createdNanos) / 1_000_000} ms after start")
         return true
     }
 
@@ -156,6 +178,7 @@ class AudioTrackSink(private val targetBufferMs: Int = 100) : AudioSink {
     private fun release() {
         val t = track ?: return
         track = null
+        runCatching { t.removeOnRoutingChangedListener(onRouting) }
         runCatching { t.pause(); t.flush(); t.stop() }
         runCatching { t.release() }
     }

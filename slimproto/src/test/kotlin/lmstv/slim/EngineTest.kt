@@ -131,6 +131,51 @@ open class EngineTest {
         assertTrue(worst < 1.5 + tolMs, "elapsed off by $worst ms")
     }
 
+    /** Output moves to a device with 150 ms more latency (e.g. Bluetooth): elapsed follows. */
+    @Test fun routeChangeRemeasures() {
+        val sink = newSink()
+        val events = CopyOnWriteArrayList<Ev>()
+        val e = engine(sink, events)
+        e.start(strm(FakeStreamServer.pcmPath(0, 9 * 44100)), "127.0.0.1", server.port)
+        waitFor(events, StatEvent.Started)
+        Thread.sleep(settleMs + 1500L)
+        val tr = System.nanoTime()
+        sink.reroute(150)
+        val samples = ArrayList<Pair<Long, Long>>()
+        repeat(70) {
+            Thread.sleep(43)
+            val t0 = System.nanoTime()
+            val s = e.snapshot()
+            val t1 = System.nanoTime()
+            samples += (t0 + t1) / 2 to s.elapsedMs
+        }
+        // Truth: the frame the DAC had reached at each moment, counted from the first click (media 0).
+        val h = sink.heard()
+        var f0 = -1L
+        for (f in 0 until h.size / 2) if (abs(h[f * 2]) > 0.5f) { f0 = f.toLong(); break }
+        assertTrue(f0 >= 0, "first click heard")
+        fun truth(t: Long): Double? {
+            val f = sink.frameAt(t)
+            return if (f < f0) null else (f - f0) * 1000.0 / 44100
+        }
+        var worstAfter = 0.0
+        var worstWrong = 0.0
+        var unknown = 0
+        for ((t, el) in samples) {
+            val tt = truth(t) ?: continue
+            if (el == 0L) { unknown++; continue }
+            val err = abs(el - tt)
+            if (err > 5) println("  at +${(t - tr) / 1_000_000} ms: elapsed $el, truth ${"%.1f".format(tt)}")
+            // During the 150 ms the new device takes to start, the true position stands still.
+            if (t - tr < 200_000_000L) continue
+            if (t - tr > 1_500_000_000L + settleMs * 1_000_000L) worstAfter = maxOf(worstAfter, err)
+            worstWrong = maxOf(worstWrong, err)
+        }
+        println("after reroute: unknown $unknown of ${samples.size}, worst ${"%.2f".format(worstWrong)} ms, settled worst ${"%.2f".format(worstAfter)} ms")
+        assertTrue(worstAfter < 1.5 + tolMs, "elapsed off by $worstAfter ms once settled")
+        assertTrue(worstWrong < 5 + 2 * tolMs, "elapsed reported $worstWrong ms off while re-measuring (should be 0 = unknown)")
+    }
+
     @Test fun startAtIsExact() {
         val sink = newSink()
         val events = CopyOnWriteArrayList<Ev>()
@@ -149,6 +194,52 @@ open class EngineTest {
         val err = ms(c - (at + 1_000_000_000L))
         println("start-at error: ${"%.3f".format(err)} ms")
         assertTrue(abs(err) < tolMs, "first sample heard $err ms off the start-at time")
+    }
+
+    /**
+     * A negative delay (player heard early) is done by the engine, as LMS won't take one:
+     * synced starts and resumes land that much later, and the elapsed LMS sees is the group's
+     * position, not ours, so LMS's sync check sees us in sync.
+     */
+    @Test fun negativeDelayHoldsBack() {
+        val hold = 60L
+        val sink = newSink()
+        val events = CopyOnWriteArrayList<Ev>()
+        val e = engine(sink, events)
+        e.playDelayMs = -hold
+        e.start(strm(FakeStreamServer.pcmPath(0, 6 * 44100), autostart = '0'), "127.0.0.1", server.port)
+        waitFor(events, StatEvent.BufferThreshold)
+        Thread.sleep(300)
+        val at = System.nanoTime() + 250_000_000L
+        e.resume(at)
+        waitFor(events, StatEvent.Started)
+        Thread.sleep(maxOf(settleMs.toLong(), 1300))
+        // Media 1.0 s heard 1.0 s + hold after the start time.
+        val c = sink.clickTimes().first { it > at + 800_000_000L }
+        val err = ms(c - (at + (1000 + hold) * 1_000_000L))
+        println("held start error: ${"%.3f".format(err)} ms")
+        assertTrue(abs(err) < tolMs, "held start $err ms off")
+        // Elapsed = the group's position (time since the start time), not what we play.
+        var worst = 0.0; var known = 0
+        repeat(10) {
+            Thread.sleep(97)
+            val t0 = System.nanoTime(); val s = e.snapshot(); val t1 = System.nanoTime()
+            if (s.elapsedMs != 0L) { known++; worst = maxOf(worst, abs(s.elapsedMs - ms((t0 + t1) / 2 - at))) }
+        }
+        println("held elapsed worst error: ${"%.2f".format(worst)} ms ($known of 10 known)")
+        assertTrue(known >= 8 && worst < 1.5 + tolMs, "held elapsed off by $worst ms")
+        // Pause, then a synced resume: we come back the same hold behind the start time.
+        e.pause()
+        Thread.sleep(700)
+        val paused = e.snapshot().elapsedMs
+        val at2 = System.nanoTime() + 200_000_000L
+        e.resume(at2)
+        Thread.sleep(1300)
+        val nextMedia = (paused / 500 + 1) * 500
+        val next = sink.clickTimes().first { it > at2 }
+        val err2 = ms(next - (at2 + (nextMedia - paused + hold) * 1_000_000L))
+        println("held resume: paused at $paused ms, click $nextMedia off by ${"%.3f".format(err2)} ms")
+        assertTrue(abs(err2) < 1.0 + tolMs, "held resume $err2 ms off")
     }
 
     @Test fun lateStartAtCatchesUp() {

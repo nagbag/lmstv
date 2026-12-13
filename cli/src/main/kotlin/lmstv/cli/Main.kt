@@ -41,7 +41,7 @@ fun main(args: Array<String>) {
     val engine = PcmEngine(sink, log)
     // --calibrate 1: sync check mode (leave out the odd half-second clicks of the click track).
     if (opts.containsKey("calibrate")) engine.calibration = true
-    // --delay MS: the player's LMS playDelay (set it in LMS too), as the app's delay setting does.
+    // --delay MS: the app's delay setting. Set a + value in LMS too (playDelay); a - value is held by the engine.
     opts["delay"]?.let { engine.playDelayMs = it.toLong() }
     opts["clicks"]?.let { path ->
         thread(isDaemon = true, name = "clicks") {
