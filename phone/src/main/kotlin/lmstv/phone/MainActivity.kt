@@ -349,6 +349,7 @@ private fun SyncDetails(lms: Lms?, tick: Int) {
                     if (se != null) ", accurate to %.0f ppm".format(se) else ""
             }
         )
+        Note(if (eng == null) "Network time: player off" else lmstv.slim.NetClock.describe(PlayerService.netClock, eng.systemClockPpm))
         Note(
             when {
                 eng == null -> "Audio timing: player off"
@@ -364,7 +365,7 @@ private fun SyncDetails(lms: Lms?, tick: Int) {
         }
         var lock by remember { mutableStateOf(PhonePrefs.clockLock(ctx)) }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Lock the audio clock (corrects drift)", Modifier.weight(1f))
+            Text("Lock the audio clock to network time (stops drift between players)", Modifier.weight(1f))
             Switch(checked = lock, onCheckedChange = { lock = it; PhonePrefs.setClockLock(ctx, it); PlayerService.engine?.driftCorrection = it })
         }
         var tol by remember { mutableIntStateOf(PhonePrefs.syncTolerance(ctx)) }

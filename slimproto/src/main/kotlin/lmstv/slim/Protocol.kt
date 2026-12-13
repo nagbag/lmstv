@@ -131,7 +131,7 @@ data class PlaybackSnapshot(
 )
 
 /** Player clock in ms, as sent to LMS in STAT; LMS's start-at times use the same clock. */
-fun jiffies(): Int = (System.nanoTime() / 1_000_000).toInt()
+fun jiffies(): Int = (SysClock.nanoTime() / 1_000_000).toInt()
 
 object Out {
     private fun ascii(s: String) = s.toByteArray(ISO)

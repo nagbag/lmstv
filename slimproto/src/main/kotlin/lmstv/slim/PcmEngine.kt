@@ -45,7 +45,7 @@ class PcmEngine(
 
     // ---- clock drift ---------------------------------------------------------------
 
-    /** Lock the audio clock to the system clock. */
+    /** Lock the audio clock to the system clock (and that to network time, once [systemClockPpm] is known). */
     @Volatile var driftCorrection = true
         set(v) { field = v; applyCorrection() }
     /** Measured audio clock vs system clock (ppm, + = audio runs fast). null until measured. */
@@ -60,8 +60,59 @@ class PcmEngine(
     /** Start from a value measured in an earlier session. */
     fun setLearnedClock(ppm: Double) { clockPpm = ppm; applyCorrection() }
 
+    /**
+     * How fast the system clock runs against network time (ppm, + = fast), from [NetClock]
+     * (null = not known). With it the audio is locked to network time instead of this device's
+     * own clock, so every lmstv player in a group plays at the same speed (LMS only steps in
+     * once players are 10 ms apart, so without it they drift up to that much).
+     */
+    @Volatile var systemClockPpm: Double? = null; private set
+
+    /**
+     * New value for [systemClockPpm]. Until it's known the audio ran on this device's own clock,
+     * so since the last synced start it has drifted against the other players (by up to LMS's
+     * 10 ms, and LMS leaves anything under that). That drift is worked out from the measured
+     * rate and eased out over the next minute or so (too slowly to hear), so lmstv players that
+     * started together end up together again, not wherever they were when their clocks locked.
+     */
+    fun setSystemClock(ppm: Double?) {
+        synchronized(lock) {
+            val now = SysClock.nanoTime()
+            if (driftBaseNanos != 0L) {
+                appliedPpmS += (if (driftCorrection) systemClockPpm ?: 0.0 else 0.0) * (now - appliedSince) / 1e9
+                appliedSince = now
+            }
+            if (ppm != null && driftBaseNanos != 0L && driftCorrection && mode == Mode.PLAYING && sinkRate != 0) {
+                val span = (now - driftBaseNanos) / 1e9
+                val errMs = (ppm * span - appliedPpmS) * 1e-3   // + = we ran ahead of network time
+                if (abs(errMs) >= 1.0) {
+                    if (abs(errMs) <= 60.0) {
+                        slewFrames -= errMs * sinkRate / 1000
+                        log("network time: easing out %+.1f ms of drift since the start (%.0f s at %+.1f ppm)".format(errMs, span, ppm))
+                    }
+                    driftBaseNanos = now; appliedPpmS = 0.0; appliedSince = now
+                }
+            }
+            systemClockPpm = ppm
+            applyCorrection()
+        }
+    }
+
+    // Drift against network time since the last synced start (see setSystemClock). Lock held.
+    private var driftBaseNanos = 0L      // 0 = not playing from a synced start
+    private var appliedPpmS = 0.0        // systemClockPpm applied since then, integrated (ppm * s)
+    private var appliedSince = 0L
+    /** Drift still to ease out, media frames (+ = behind: drop some; - = ahead: repeat some). */
+    private var slewFrames = 0.0
+
+    private fun syncedStartNow() {
+        val now = SysClock.nanoTime()
+        driftBaseNanos = now; appliedPpmS = 0.0; appliedSince = now; slewFrames = 0.0
+    }
+    private fun unsyncedStart() { driftBaseNanos = 0L; slewFrames = 0.0 }
+
     private fun applyCorrection() {
-        correctionPpm = if (driftCorrection) -(clockPpm ?: 0.0).coerceIn(-MAX_CORRECTION, MAX_CORRECTION) else 0.0
+        correctionPpm = if (driftCorrection) -((clockPpm ?: 0.0) + (systemClockPpm ?: 0.0)).coerceIn(-MAX_CORRECTION, MAX_CORRECTION) else 0.0
     }
 
     /**
@@ -107,7 +158,7 @@ class PcmEngine(
         @Volatile var thresholdHit = false
         @Volatile var socket: Socket? = null
         var decodedFrames = 0L
-        val createdNanos = System.nanoTime()
+        val createdNanos = SysClock.nanoTime()
         @Volatile var headersNanos = 0L
         override fun toString() = "#$serial"
     }
@@ -231,7 +282,7 @@ class PcmEngine(
                 chunks.clear()
                 bufferedFrames = 0
                 pendingSkip = 0; pendingSilence = 0
-                mode = Mode.STOPPED
+                mode = Mode.STOPPED; unsyncedStart()
                 reportedTrack = null
                 endOfMediaOut = null
                 startCheck = null
@@ -265,8 +316,8 @@ class PcmEngine(
                     // Synced resume of a paused group: LMS's start time leaves out playDelay.
                     val delay = if (atNanos != null && mode == Mode.PAUSED && pausedWhilePlaying) lmsPlayDelayMs else 0L
                     if (atNanos != null) { mode = Mode.START_AT; startAtNanos = atNanos - delay * 1_000_000L }
-                    else mode = Mode.PLAYING
-                    log("resume -> $mode" + if (atNanos != null) " in ${(atNanos - System.nanoTime()) / 1_000_000} ms" +
+                    else { mode = Mode.PLAYING; unsyncedStart() }
+                    log("resume -> $mode" + if (atNanos != null) " in ${(atNanos - SysClock.nanoTime()) / 1_000_000} ms" +
                         (if (delay != 0L) " (minus the $delay ms delay setting)" else "") else "")
                 }
                 else -> {}
@@ -311,12 +362,12 @@ class PcmEngine(
 
     /** How long until everything written so far has been heard (the tail after a pause), ms. */
     fun unheardMs(): Long = synchronized(lock) {
-        if (sinkRate == 0) 0L else maxOf(0L, (written - presentedLocked(System.nanoTime())) * 1000 / sinkRate)
+        if (sinkRate == 0) 0L else maxOf(0L, (written - presentedLocked(SysClock.nanoTime())) * 1000 / sinkRate)
     }
 
     /** State for a STAT frame. Elapsed and jiffies are for the same instant. */
     fun snapshot(): PlaybackSnapshot = synchronized(lock) {
-        val now = System.nanoTime()
+        val now = SysClock.nanoTime()
         val rate = if (sinkRate != 0) sinkRate else lastRate
         val outBytes = (bufferedFrames * 8).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         PlaybackSnapshot(
@@ -360,7 +411,7 @@ class PcmEngine(
             sock.getOutputStream().apply { write(s.request.toByteArray(Charsets.ISO_8859_1)); flush() }
             var input: InputStream = CountingStream(sock.getInputStream()) { n -> onBytes(t, n) }
             val headers = readHeaders(input)
-            t.headersNanos = System.nanoTime()
+            t.headersNanos = SysClock.nanoTime()
             emit(StatEvent.Established, t.epoch)
             if (s.autostart >= '2') onHeaders?.invoke(headers)
             emit(StatEvent.Headers, t.epoch)
@@ -421,10 +472,10 @@ class PcmEngine(
         t.thresholdHit = true
         if (t !== tracks.firstOrNull()) return    // a gapless follow-on: nothing to start
         if (mode == Mode.WAIT_THRESHOLD || mode == Mode.WAIT_START) {
-            log("stream $t: ready after ${(System.nanoTime() - t.createdNanos) / 1_000_000} ms ($why)")
+            log("stream $t: ready after ${(SysClock.nanoTime() - t.createdNanos) / 1_000_000} ms ($why)")
         }
         when (mode) {
-            Mode.WAIT_THRESHOLD -> { mode = Mode.PLAYING; lock.notifyAll() }
+            Mode.WAIT_THRESHOLD -> { mode = Mode.PLAYING; unsyncedStart(); lock.notifyAll() }
             Mode.WAIT_START ->
                 if (sinkRate != 0 && !fresh && presentedExact) emit(StatEvent.BufferThreshold, t.epoch)
                 else stmlTrack = t   // sent by the output thread once timing is exact
@@ -447,7 +498,7 @@ class PcmEngine(
                 // LMS's threshold is in bytes (255 KB is 1.5 s of CD-quality PCM). Audio from
                 // LMS's own files comes much faster than real time, so once we have a little
                 // and it's still coming at least twice as fast as it plays, start: we can't run dry.
-                val secs = (System.nanoTime() - t.headersNanos) / 1e9
+                val secs = (SysClock.nanoTime() - t.headersNanos) / 1e9
                 val audio = t.decodedFrames.toDouble() / rate
                 if (secs * 2 < audio) thresholdReached(t, "%.1f s of audio, arriving at %.0fx real time".format(audio, audio / secs.coerceAtLeast(1e-3)))
             }
@@ -666,8 +717,8 @@ class PcmEngine(
                         val (t, m) = headMedia()
                         sinkRate = openRate; lastRate = openRate
                         resetTimeline(t, m)
-                        tsValidAfter = System.nanoTime(); timing.reset()
-                        idleSinceNanos = System.nanoTime()
+                        tsValidAfter = SysClock.nanoTime(); timing.reset()
+                        idleSinceNanos = SysClock.nanoTime()
                         fresh = true
                     }
                     log("output open at $openRate Hz")
@@ -677,7 +728,7 @@ class PcmEngine(
                     sink.flush()
                     synchronized(lock) {
                         resetTimeline(null, 0.0)
-                        tsValidAfter = System.nanoTime(); timing.reset()
+                        tsValidAfter = SysClock.nanoTime(); timing.reset()
                         fresh = true
                     }
                 }
@@ -697,7 +748,7 @@ class PcmEngine(
                             tracks.any { !it.complete } -> { lock.wait(20); true }
                         else -> {
                             fresh = false
-                            feedStartNanos = System.nanoTime()
+                            feedStartNanos = SysClock.nanoTime()
                             exactAfterMs = -1
                             roughWarned = false
                             firstBlock = sinkRate * maxQueuedMs / 2000
@@ -714,7 +765,7 @@ class PcmEngine(
                 val aheadMs = synchronized(lock) {
                     if (sinkRate == 0) 0 else {
                         val limit = maxOf(maxQueuedMs.toLong(), (sink.startThresholdFrames + sinkRate / 50L) * 1000 / sinkRate)
-                        val taken = sink.headPosition() ?: presentedLocked(System.nanoTime())
+                        val taken = sink.headPosition() ?: presentedLocked(SysClock.nanoTime())
                         ((written - taken) * 1000 / sinkRate - limit).toInt()
                     }
                 }
@@ -778,12 +829,13 @@ class PcmEngine(
             Mode.START_AT -> {
                 if (chunks.isEmpty()) return silence()
                 // Silence until the first sample lands exactly on startAtNanos (+ our hold).
-                val now = System.nanoTime()
+                val now = SysClock.nanoTime()
                 val target = startAtNanos + holdMs * 1_000_000L
                 val headTime = now + (written - presentedLocked(now)) * 1_000_000_000L / sinkRate
                 val gapFrames = (target - headTime) * sinkRate / 1_000_000_000L
                 if (gapFrames >= want) return silence()
                 mode = Mode.PLAYING
+                syncedStartNow()
                 if (gapFrames > 0) pendingSilence += gapFrames
                 else if (gapFrames < 0) pendingSkip += -gapFrames   // late: catch up
                 // Timing still rough (device has no timestamp yet): check the start once it has.
@@ -826,11 +878,18 @@ class PcmEngine(
             val room = want - n
             var take = minOf(room, c.left)
             var outN = take
-            val adj = driftAcc.toLong().coerceIn(-1, 1).toInt()
+            val maxAdj = maxOf(1, take / 1000)   // up to ~1000 ppm
+            val adj = driftAcc.toLong().coerceIn(-maxAdj.toLong(), maxAdj.toLong()).toInt()
             if (adj != 0 && take + adj in 1..c.left && take >= 2) {
-                take += adj     // +1: one extra media frame squeezed in (drop); -1: one repeated
+                take += adj     // +: extra media frames squeezed in (drop); -: repeated
             }
-            driftAcc += outN * corr * 1e-6 - (take - outN)
+            var slew = 0.0
+            if (slewFrames != 0.0) {
+                val maxStep = outN * SLEW_PPM * 1e-6
+                slew = slewFrames.coerceIn(-maxStep, maxStep)
+                slewFrames -= slew
+            }
+            driftAcc += outN * corr * 1e-6 + slew - (take - outN)
             addSeg(outPos, t, c.mediaFrame + c.pos.toDouble(), take.toDouble() / outN)
             val g = t.gain
             val gl = gainL * g
@@ -893,10 +952,10 @@ class PcmEngine(
 
     /** Wait until everything written has been heard. */
     private fun waitDrained() {
-        val deadline = System.nanoTime() + 2_000_000_000L
-        while (running && System.nanoTime() < deadline) {
+        val deadline = SysClock.nanoTime() + 2_000_000_000L
+        while (running && SysClock.nanoTime() < deadline) {
             val leftNanos = synchronized(lock) {
-                if (sinkRate == 0) 0L else (written - presentedLocked(System.nanoTime())) * 1_000_000_000L / sinkRate
+                if (sinkRate == 0) 0L else (written - presentedLocked(SysClock.nanoTime())) * 1_000_000_000L / sinkRate
             }
             if (leftNanos <= 0) return
             // Wake right at the end (the gap between the two rates is this wait's overshoot).
@@ -908,7 +967,7 @@ class PcmEngine(
     private fun events() {
         synchronized(lock) {
             if (flushRequested || sinkRate == 0) return
-            val now = System.nanoTime()
+            val now = SysClock.nanoTime()
             val p = presentedLocked(now)
             val seg = segAt(p)
             val t = seg?.track
@@ -963,7 +1022,7 @@ class PcmEngine(
     private fun reportUnderruns() {
         val u = sink.underruns
         if (u == underrunsSeen) return
-        val now = System.nanoTime()
+        val now = SysClock.nanoTime()
         if (now - underrunLogNanos < 5_000_000_000L) return
         log("audio device ran dry ${u - underrunsSeen} time(s) (total $u)")
         underrunsSeen = u
@@ -973,7 +1032,7 @@ class PcmEngine(
     private fun maybeIdleClose() {
         synchronized(lock) {
             val idle = mode == Mode.STOPPED || mode == Mode.PAUSED
-            val now = System.nanoTime()
+            val now = SysClock.nanoTime()
             if (!idle) { idleSinceNanos = now; return }
             if (sinkRate != 0 && now - idleSinceNanos > IDLE_CLOSE_NANOS) {
                 val (t, m) = headMedia()
@@ -1017,7 +1076,7 @@ class PcmEngine(
         private fun clearSession() {
             n = 0; st = 0.0; sz = 0.0; stt = 0.0; stz = 0.0; szz = 0.0; span = 0.0
             lastNanos = Long.MIN_VALUE
-            sessionStart = System.nanoTime()
+            sessionStart = SysClock.nanoTime()
         }
 
         fun restart(rate: Int, underruns: Int) {
@@ -1047,7 +1106,7 @@ class PcmEngine(
             n++; st += t; sz += z; stt += t * t; stz += t * z; szz += z * z
             span = t
             val total = accSpan + span
-            val now = System.nanoTime()
+            val now = SysClock.nanoTime()
             if (total < 10 || now - lastPublish < 5_000_000_000L) return
             lastPublish = now
             val sxx = accTT + cTT()
@@ -1084,6 +1143,8 @@ class PcmEngine(
     companion object {
         const val MAX_BUFFER_SECONDS = 15
         const val MAX_CORRECTION = 2000.0
+        /** How fast drift found by [setSystemClock] is eased out (ppm): 10 ms takes a minute. */
+        const val SLEW_PPM = 150.0
         /** A clock measurement is used once its standard error is below this. */
         const val MAX_CLOCK_SE_PPM = 10.0
         /** Longest we hold back STMl waiting for exact device timing. */

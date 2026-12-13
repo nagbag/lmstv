@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import lmstv.shared.AudioTrackSink
+import lmstv.slim.NetClock
 import lmstv.slim.PcmEngine
 import lmstv.slim.PlayerConfig
 import lmstv.slim.SlimClient
@@ -46,6 +47,8 @@ class PlayerService : Service() {
         /** The running engine and client, for the screen (same process). */
         @Volatile var engine: PcmEngine? = null; private set
         @Volatile var client: SlimClient? = null; private set
+        /** Measures the system clock against network time, so all lmstv players run at one speed. */
+        @Volatile var netClock: NetClock? = null; private set
         private val _running = MutableStateFlow(false)
         val running: StateFlow<Boolean> = _running
 
@@ -106,6 +109,11 @@ class PlayerService : Service() {
         e.driftCorrection = PhonePrefs.clockLock(this)
         PhonePrefs.clockPpm(this)?.let { e.setLearnedClock(it) }
         e.onClockLearned = { ppm -> PhonePrefs.setClockPpm(this, ppm) }
+        PhonePrefs.sysClockPpm(this)?.let { e.setSystemClock(it) }
+        netClock = NetClock({ NetClock.defaultServers(server) }, log) { ppm, _, _ ->
+            e.setSystemClock(ppm)
+            PhonePrefs.setSysClockPpm(this, ppm)
+        }.also { it.start() }
         e.playDelayMs = PhonePrefs.playDelay(this).toLong()
         engine = e
 
@@ -200,6 +208,8 @@ class PlayerService : Service() {
     override fun onDestroy() {
         Log.d(TAG, "player service stopping")
         scope.cancel()
+        netClock?.stop()
+        netClock = null
         client?.close()
         engine?.close()
         client = null

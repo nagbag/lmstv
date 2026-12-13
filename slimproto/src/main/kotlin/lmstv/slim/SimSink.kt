@@ -62,7 +62,7 @@ class SimSink(
     fun reroute(extraMs: Int) {
         require(extraMs >= 0)
         synchronized(lock) {
-            val now = System.nanoTime()
+            val now = SysClock.nanoTime()
             advance(now)
             if (!dry) anchors += Anchor(played, now + extraMs * 1_000_000L, dacRate)
             routeChanges++
@@ -103,7 +103,7 @@ class SimSink(
 
     override fun headPosition(): Long? = synchronized(lock) {
         if (rate == 0) return null
-        advance(System.nanoTime())
+        advance(SysClock.nanoTime())
         val head = if (dry) played else minOf(played + rate.toLong() * downstreamMs / 1000, absWritten)
         head - absBase
     }
@@ -111,7 +111,7 @@ class SimSink(
     override fun write(buf: FloatArray, frames: Int) {
         while (true) {
             synchronized(lock) {
-                val now = System.nanoTime()
+                val now = SysClock.nanoTime()
                 advance(now)
                 if (rate == 0 || absWritten - played + frames <= rate.toLong() * bufferMs / 1000) {
                     if (dry && (!fresh || absWritten + frames - played >= startThresholdFrames)) {
@@ -145,7 +145,7 @@ class SimSink(
 
     override fun timestamp(): SinkTimestamp? = synchronized(lock) {
         if (rate == 0) return null
-        val now = System.nanoTime()
+        val now = SysClock.nanoTime()
         advance(now)
         if (anchors.isEmpty() || fresh) {
             return if (timestampDelayMs > 0) SinkTimestamp(0, now, exact = false) else null
@@ -163,7 +163,7 @@ class SimSink(
 
     override fun flush() {
         synchronized(lock) {
-            advance(System.nanoTime())
+            advance(SysClock.nanoTime())
             // Unplayed frames are dropped: the DAC carries on with whatever comes next.
             absWritten = played
             dropClicksFrom(played)
@@ -174,7 +174,7 @@ class SimSink(
 
     override fun close() {
         synchronized(lock) {
-            advance(System.nanoTime())
+            advance(SysClock.nanoTime())
             absWritten = played
             dropClicksFrom(played)
             rate = 0
@@ -184,7 +184,7 @@ class SimSink(
 
     /** What has been heard so far: interleaved stereo by abs frame. */
     fun heard(): FloatArray = synchronized(lock) {
-        advance(System.nanoTime())
+        advance(SysClock.nanoTime())
         heard.copyOf((played * 2).toInt())
     }
 
@@ -192,7 +192,7 @@ class SimSink(
 
     /** Times (nanoTime) of the clicks heard so far (found while writing, so no capture needed). */
     fun heardClickTimes(): List<Long> = synchronized(lock) {
-        advance(System.nanoTime())
+        advance(SysClock.nanoTime())
         clickFrames.filter { it < played }.map { timeOfLocked(it) }
     }
 

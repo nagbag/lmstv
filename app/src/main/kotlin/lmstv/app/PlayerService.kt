@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Process
 import android.util.Log
+import lmstv.slim.NetClock
 import lmstv.slim.PcmEngine
 import lmstv.slim.PlayerConfig
 import lmstv.slim.SlimClient
@@ -22,6 +23,9 @@ class PlayerService : Service() {
     companion object {
         /** The running player, for Settings (delay shift, sync readouts). Same process. */
         @Volatile var engine: PcmEngine? = null
+            private set
+        /** Measures the system clock against network time, so all lmstv players run at one speed. */
+        @Volatile var netClock: NetClock? = null
             private set
     }
 
@@ -53,7 +57,12 @@ class PlayerService : Service() {
         e.playDelayMs = Prefs.playDelay(this).toLong()
         Prefs.clockPpm(this)?.let { e.setLearnedClock(it) }
         e.onClockLearned = { ppm -> Prefs.setClockPpm(this, ppm) }
+        Prefs.sysClockPpm(this)?.let { e.setSystemClock(it) }
         engine = e
+        netClock = NetClock({ NetClock.defaultServers(Prefs.server(this)) }, log) { ppm, _, _ ->
+            e.setSystemClock(ppm)
+            Prefs.setSysClockPpm(this, ppm)
+        }.also { it.start() }
 
         val cl = SlimClient(
             server = server,
@@ -68,6 +77,8 @@ class PlayerService : Service() {
 
     override fun onDestroy() {
         Log.d("lmstv", "player service stopping")
+        netClock?.stop()
+        netClock = null
         client?.close()
         engine?.close()
         engine = null

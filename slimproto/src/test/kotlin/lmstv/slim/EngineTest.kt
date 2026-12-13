@@ -537,6 +537,59 @@ open class EngineTest {
         assertTrue(abs(mean - 500.0) < driftTolPpm * 500e-6, "mean interval $mean ms (uncorrected would be ${500 / (1 + drift * 1e-6)})")
     }
 
+    /**
+     * With the system clock's error known from network time ([PcmEngine.setSystemClock]), the
+     * audio follows network time, not this device's clock: here the system clock is 400 ppm
+     * fast, so 500 ms of audio take 500.2 ms of it.
+     */
+    @Test fun locksToNetworkTime() {
+        val drift = 300.0
+        val sys = 400.0
+        val sink = newSink(drift)
+        val events = CopyOnWriteArrayList<Ev>()
+        val e = engine(sink, events)
+        e.setLearnedClock(drift)
+        e.setSystemClock(sys)
+        e.start(strm(FakeStreamServer.pcmPath(0, 16 * 44100)), "127.0.0.1", server.port)
+        waitFor(events, StatEvent.Started)
+        Thread.sleep(13_000)
+        val clicks = sink.clickTimes()
+        val late = clicks.filter { it - clicks[0] > 3_000_000_000L }
+        val mean = (late.last() - late.first()) / 1e6 / (late.size - 1)
+        val expect = 500 / (1 - sys * 1e-6)
+        println("network-time lock: mean interval ${"%.4f".format(mean)} ms (expected ${"%.4f".format(expect)}) over ${late.size} clicks")
+        assertTrue(abs(mean - expect) < driftTolPpm * 500e-6, "mean interval $mean ms, expected $expect")
+    }
+
+    /**
+     * A synced start, then 6 s later the network clock says this device's clock is 400 ppm fast:
+     * the 2.4 ms it drifted is eased out, and from then on the audio follows network time, as
+     * if it had been right from the start.
+     */
+    @Test fun easesOutDriftOnceNetworkTimeKnown() {
+        val sys = 400.0
+        val sink = newSink()
+        val events = CopyOnWriteArrayList<Ev>()
+        val e = engine(sink, events)
+        e.start(strm(FakeStreamServer.pcmPath(0, 32 * 44100), autostart = '0'), "127.0.0.1", server.port)
+        waitFor(events, StatEvent.BufferThreshold)
+        Thread.sleep(300)
+        val at = System.nanoTime() + 250_000_000L
+        e.resume(at)
+        Thread.sleep(6_250)
+        e.setSystemClock(sys)
+        Thread.sleep(23_500)
+        // Media M is now heard at at + M / (1 - 400 ppm), drift since the start included.
+        val clicks = sink.clickTimes().filter { it > at + 25_000_000_000L }
+        var worst = 0.0
+        for (c in clicks) {
+            val m = Math.round((c - at) / 1e9 * (1 - sys * 1e-6) * 2) / 2.0
+            worst = maxOf(worst, abs(ms(c - at) - m * 1000 / (1 - sys * 1e-6)))
+        }
+        println("after easing out: ${clicks.size} clicks, worst ${"%.3f".format(worst)} ms off network time (uncorrected would be ${"%.1f".format(6.0 * sys * 1e-3)} ms)")
+        assertTrue(clicks.size >= 4 && worst < tolMs + 0.5, "clicks ${clicks.size}, worst $worst ms")
+    }
+
     @Test fun pcm24BitAndMono() {
         val bytes = ByteArray(3 * 4)
         // two frames of 24-bit LE stereo: (0x400000, -0x400000), (0x7fffff, 0)

@@ -44,6 +44,10 @@ object PhonePrefs {
     fun clockPpm(c: Context): Double? =
         if (sp(c).contains("clock_ppm")) sp(c).getFloat("clock_ppm", 0f).toDouble() else null
     fun setClockPpm(c: Context, v: Double) = sp(c).edit().putFloat("clock_ppm", v.toFloat()).apply()
+    /** System clock vs network time (ppm), saved so the next start is locked at once. */
+    fun sysClockPpm(c: Context): Double? =
+        if (sp(c).contains("sys_clock_ppm")) sp(c).getFloat("sys_clock_ppm", 0f).toDouble() else null
+    fun setSysClockPpm(c: Context, v: Double) = sp(c).edit().putFloat("sys_clock_ppm", v.toFloat()).apply()
 
     /** LMS sets the volume (in software). Off: always full scale, use the phone's volume keys. */
     fun lmsVolume(c: Context): Boolean = sp(c).getBoolean("lms_volume", true)

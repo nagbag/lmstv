@@ -235,10 +235,11 @@ fun SettingsScreen(
                 ActionButton("+", Modifier.width(56.dp)) { setTol(tol + 5) }
             }
 
-            // Clock drift: the player measures its audio clock against the system clock and
-            // locks to it, so it doesn't wander away from the other players. Refreshed every second.
+            // Clock drift: the player measures its audio clock against the system clock, and that
+            // against network time, and plays at network-time speed, so every lmstv player in a
+            // group runs at the same speed. Refreshed every second.
             var auto by remember { mutableStateOf(Prefs.driftCorrection(ctx)) }
-            Text("Lock this TV's audio clock (corrects drift)", color = C.sub, fontSize = 14.sp)
+            Text("Lock this TV's audio clock to network time (stops drift between players)", color = C.sub, fontSize = 14.sp)
             ActionButton(if (auto) "On" else "Off", Modifier.width(120.dp), accent = auto) {
                 auto = !auto
                 Prefs.setDriftCorrection(ctx, auto)
@@ -259,6 +260,7 @@ fun SettingsScreen(
                 },
                 color = C.text, fontSize = 14.sp,
             )
+            Text(lmstv.slim.NetClock.describe(PlayerService.netClock, eng?.systemClockPpm), color = C.text, fontSize = 14.sp)
             val exactAfter = eng?.exactAfterMs ?: -1L
             Text(
                 when {

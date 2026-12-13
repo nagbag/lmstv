@@ -45,6 +45,10 @@ object Prefs {
     fun clockPpm(c: Context): Double? =
         if (sp(c).contains("clock_ppm")) sp(c).getFloat("clock_ppm", 0f).toDouble() else null
     fun setClockPpm(c: Context, v: Double) = sp(c).edit().putFloat("clock_ppm", v.toFloat()).apply()
+    /** System clock vs network time (ppm), saved so the next start is locked at once. */
+    fun sysClockPpm(c: Context): Double? =
+        if (sp(c).contains("sys_clock_ppm")) sp(c).getFloat("sys_clock_ppm", 0f).toDouble() else null
+    fun setSysClockPpm(c: Context, v: Double) = sp(c).edit().putFloat("sys_clock_ppm", v.toFloat()).apply()
 
     /** LMS "minSyncAdjust": smallest drift (ms) LMS bothers correcting. LMS default 30, floor 10. */
     fun syncTolerance(c: Context): Int = sp(c).getInt("sync_tolerance_ms", 10)

@@ -125,7 +125,7 @@ class SlimClient(
                 val at = s.replayGain
                 val atNanos = if (at == 0L) null else {
                     val delayMs = at.toInt() - jiffies()          // u32 player clock, wraps
-                    if (delayMs in -2_000..10_000) System.nanoTime() + delayMs * 1_000_000L else null
+                    if (delayMs in -2_000..10_000) SysClock.nanoTime() + delayMs * 1_000_000L else null
                 }
                 engine.resume(atNanos)
                 sendStat(StatEvent.Resumed)
