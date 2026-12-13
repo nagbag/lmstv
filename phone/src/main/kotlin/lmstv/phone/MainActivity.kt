@@ -112,6 +112,9 @@ fun PhoneApp() {
         }
     }
 
+    // Look for a new phone release once per app start; only speaks up if there is one.
+    LaunchedEffect(Unit) { if (PhoneUpdater.available == null) PhoneUpdater.check(ctx, quiet = true) }
+
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     MaterialTheme(colorScheme = appColors()) {
@@ -178,6 +181,8 @@ fun PhoneApp() {
                     PlayerService.restart(ctx)
                 }
                 PlayerSection(lms)
+                TileSection()
+                UpdateSection()
                 Text("Player id ${PhonePrefs.mac(ctx)} · version ${versionName(ctx)}", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(24.dp))
             }
@@ -463,5 +468,100 @@ private fun PlayerSection(lms: Lms?) {
             }) { Text("Let it run in the background") }
         }
         Note("While the player is on it keeps the phone's CPU and Wi-Fi awake, so turn it off when you're done.")
+    }
+}
+
+// ---- quick settings tile --------------------------------------------------------------------
+
+@Composable
+private fun TileSection() {
+    val ctx = LocalContext.current
+    var app by remember { mutableStateOf(PhonePrefs.controlApp(ctx)) }
+    var plays by remember { mutableStateOf(PhonePrefs.tilePlays(ctx)) }
+    var picking by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    Section {
+        Title("Quick settings tile")
+        Note(
+            "Tap the \"LMS player\" tile in the pull-down menu: the player starts in the background, " +
+                "and the app below opens to control it (e.g. Squeezer). Long-press the tile to open this screen."
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Opens: " + (app?.let { PlayerTileService.appLabel(ctx, it) ?: "$it (not installed)" } ?: "nothing"), Modifier.weight(1f))
+            FilledTonalButton(onClick = { picking = true }) { Text("Choose app") }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Also start playing")
+                Note("Resumes the queue in LMS if it isn't already playing.")
+            }
+            Switch(checked = plays, onCheckedChange = { plays = it; PhonePrefs.setTilePlays(ctx, it) })
+        }
+        OutlinedButton(onClick = { PlayerTileService.requestAdd(ctx) { msg = it } }) { Text("Add the tile") }
+        msg?.let { Note(it) }
+    }
+    if (picking) {
+        var apps by remember { mutableStateOf<List<LaunchableApp>?>(null) }
+        LaunchedEffect(Unit) { apps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { launchableApps(ctx) } }
+        AlertDialog(
+            onDismissRequest = { picking = false },
+            confirmButton = { TextButton(onClick = { picking = false }) { Text("Close") } },
+            dismissButton = {
+                TextButton(onClick = { app = null; PhonePrefs.setControlApp(ctx, null); picking = false }) { Text("None") }
+            },
+            title = { Text("App the tile opens") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val list = apps
+                    if (list == null) Text("Loading…")
+                    list?.forEach { a ->
+                        TextButton(
+                            onClick = { app = a.pkg; PhonePrefs.setControlApp(ctx, a.pkg); picking = false },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { Text(a.label, Modifier.fillMaxWidth()) }
+                    }
+                }
+            },
+        )
+    }
+}
+
+// ---- updates --------------------------------------------------------------------------------
+
+@Composable
+private fun UpdateSection() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    val r = PhoneUpdater.available
+    Section {
+        Title("Updates")
+        Text("Version ${versionName(ctx)}", style = MaterialTheme.typography.bodyMedium)
+        Button(
+            enabled = !busy,
+            onClick = {
+                if (r == null) {
+                    busy = true
+                    scope.launch { PhoneUpdater.check(ctx, quiet = false); busy = false }
+                } else if (PhoneUpdater.canInstall(ctx)) {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val apk = PhoneUpdater.download(ctx, r.apkUrl) { PhoneUpdater.status = "Downloading… $it%" }
+                            PhoneUpdater.status = "Installing… confirm if Android asks."
+                            PhoneUpdater.install(ctx, apk)
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            PhoneUpdater.status = "Update failed: ${e.message}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+            },
+        ) { Text(if (r == null) "Check for update" else "Install ${r.version}") }
+        PhoneUpdater.status?.let { Note(it) }
+        r?.notes?.takeIf { it.isNotBlank() }?.let { Note(it) }
     }
 }

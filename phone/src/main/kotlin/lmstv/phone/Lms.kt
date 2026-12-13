@@ -52,6 +52,8 @@ class Lms(host: String, port: Int, private val playerId: String) {
             .map { OtherPlayer(it.optString("playerid"), it.optString("name"), it.optInt("connected", 0) == 1) }
     }
 
+    suspend fun play() { rpc(playerId, "play") }
+
     suspend fun syncTo(other: String) { rpc(other, "sync", playerId) }
     suspend fun unsync() { rpc(playerId, "sync", "-") }
 

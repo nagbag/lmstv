@@ -52,4 +52,12 @@ object PhonePrefs {
     /** LMS sets the volume (in software). Off: always full scale, use the phone's volume keys. */
     fun lmsVolume(c: Context): Boolean = sp(c).getBoolean("lms_volume", true)
     fun setLmsVolume(c: Context, v: Boolean) = sp(c).edit().putBoolean("lms_volume", v).apply()
+
+    /** App the quick settings tile opens after starting the player (package name), e.g. Squeezer. */
+    fun controlApp(c: Context): String? = sp(c).getString("control_app", null)?.takeIf { it.isNotBlank() }
+    fun setControlApp(c: Context, pkg: String?) = sp(c).edit().putString("control_app", pkg).apply()
+
+    /** The tile also tells LMS to play (resume the queue) once the player is connected. */
+    fun tilePlays(c: Context): Boolean = sp(c).getBoolean("tile_plays", true)
+    fun setTilePlays(c: Context, v: Boolean) = sp(c).edit().putBoolean("tile_plays", v).apply()
 }

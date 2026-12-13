@@ -73,3 +73,5 @@ full release).
 3. On the phone, open https://github.com/nagbag/lmstv/releases/download/phone-v$P/lmstv-phone-$P.apk
    and install it (allow the browser to install apps when asked). Updates install over the top
    as long as they're signed with the same key.
+   From 0.3 on the phone updates itself: Updates > Check for update (it also checks when opened).
+   It takes the highest `phone-vX` tag that has an .apk attached; the tag must match versionName.

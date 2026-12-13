@@ -41,6 +41,8 @@ class PlayerService : Service() {
     companion object {
         const val TAG = "lmsphone"
         private const val ACTION_STOP = "lmstv.phone.STOP"
+        /** Extra: once connected, tell LMS to play if it isn't already (used by the tile). */
+        const val EXTRA_PLAY = "play"
         private const val CHANNEL = "player"
         private const val NOTE_ID = 1
 
@@ -55,6 +57,12 @@ class PlayerService : Service() {
         fun start(c: Context) {
             PhonePrefs.setPlayerOn(c, true)
             c.startForegroundService(Intent(c, PlayerService::class.java))
+        }
+
+        /** Turn the player on and, if [play], have LMS start playing once we're connected. */
+        fun startAndPlay(c: Context, play: Boolean) {
+            PhonePrefs.setPlayerOn(c, true)
+            c.startForegroundService(Intent(c, PlayerService::class.java).putExtra(EXTRA_PLAY, play))
         }
 
         fun stop(c: Context) {
@@ -78,6 +86,8 @@ class PlayerService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private val wifiLocks = ArrayList<WifiManager.WifiLock>()
     private var server = ""
+    /** Set by the tile: send "play" to LMS as soon as we're connected. */
+    @Volatile private var playWhenConnected = false
 
     override fun onCreate() {
         super.onCreate()
@@ -130,6 +140,7 @@ class PlayerService : Service() {
         client = cl
         Thread({ cl.run() }, "slimproto").apply { isDaemon = true }.start()
         _running.value = true
+        refreshTile()
         watchConnection()
     }
 
@@ -144,6 +155,10 @@ class PlayerService : Service() {
                     updateNotification(if (now) "Connected to $server" else "Connecting to $server…")
                     if (now) pushSettings()
                 }
+                if (now && playWhenConnected) {
+                    playWhenConnected = false
+                    playIfIdle()
+                }
                 delay(1000)
             }
         }
@@ -155,6 +170,15 @@ class PlayerService : Service() {
         runCatching { lms.setName(PhonePrefs.name(c)) }.onFailure { Log.w(TAG, "couldn't set the name: $it") }
         runCatching { lms.setPlayDelay(PhonePrefs.playDelay(c)) }.onFailure { Log.w(TAG, "couldn't set playDelay: $it") }
         runCatching { lms.setSyncTolerance(PhonePrefs.syncTolerance(c)) }
+    }
+
+    /** Resume or start the queue, unless LMS is already playing on us (play would restart it). */
+    private suspend fun playIfIdle() {
+        val lms = Lms(server, PhonePrefs.httpPort(this), PhonePrefs.mac(this))
+        runCatching {
+            if (lms.status().mode != "play") lms.play()
+            Log.d(TAG, "tile: asked LMS to play")
+        }.onFailure { Log.w(TAG, "tile: couldn't start playback: $it") }
     }
 
     @SuppressLint("WakelockTimeout")
@@ -202,6 +226,7 @@ class PlayerService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.getBooleanExtra(EXTRA_PLAY, false) == true) playWhenConnected = true
         return START_STICKY
     }
 
@@ -215,10 +240,19 @@ class PlayerService : Service() {
         client = null
         engine = null
         _running.value = false
+        refreshTile()
         runCatching { wake?.release() }
         wifiLocks.forEach { runCatching { it.release() } }
         wifiLocks.clear()
         super.onDestroy()
+    }
+
+    private fun refreshTile() {
+        runCatching {
+            android.service.quicksettings.TileService.requestListeningState(
+                this, android.content.ComponentName(this, PlayerTileService::class.java),
+            )
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
